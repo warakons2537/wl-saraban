@@ -1,10 +1,22 @@
 // WL Saraban · ส่วนที่ 1 ออกเลข
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { icon } from './icons.js';
+import { mountNav, labelHtml } from './navbar.js';
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue' };
+const VERSION = '2569.12.5-2';
+// แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
+const SIBLINGS = [
+  { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
+  { name: 'WL Admin (ปพ.)', url: '../pp/' },
+  { name: 'WL Scheduler (ตารางสอน)', url: '../planner/' },
+  { name: 'WL Substitution (สอนแทน)', url: '../substitution/' },
+  { name: 'WL Academic (งานวิชาการ)', url: '../wl-academic/' },
+  { name: 'WL Draft (ร่างหนังสือ)', url: '../wl-draft/' },
+];
 
 const STATUS = { used: 'ใช้แล้ว', reserved: 'จอง', spare: 'สำรอง (ว่าง)', spare_void: 'สำรองไม่ใช้', cancelled: 'ยกเลิก' };
 const TH = '๐๑๒๓๔๕๖๗๘๙';
@@ -20,7 +32,11 @@ const thDate = (d) => {
 };
 const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);   // เวลาไทย
 const yesterday = () => new Date(Date.now() + 7 * 3600e3 - 864e5).toISOString().slice(0, 10);
-const badge = (st) => `<span class="badge s-${st}">${STATUS[st]}</span>`;
+const CHIP = { used: 'chip-ok', reserved: 'chip-info', spare: 'chip-warn', spare_void: '', cancelled: 'chip-bad' };
+const badge = (st) => `<span class="chip ${CHIP[st]}">${STATUS[st]}</span>`;
+const testChip = '<span class="chip chip-warn">ทดสอบ</span>';
+const head = (title, sub = '') => `<div class="page-head"><div><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</div></div>`;
+const field = (label, input, cls = '') => `<label class="field ${cls}">${esc(label)}${input}</label>`;
 const isClerk = () => S.profile?.role === 'admin' || S.roles.includes('clerk') || S.roles.includes('admin');
 const isAdmin = () => S.profile?.role === 'admin' || S.roles.includes('admin');
 const isTest = () => S.settings?.mode === 'test';
@@ -30,10 +46,32 @@ const yearOf = (reg, day = today()) => {   // ตรงกับ sb_year_of ใ�
   return (day.slice(5) < reg.year_start_md ? y - 1 : y) + 543;
 };
 
+// แจ้งเตือนแบบ WL Admin
 function toast(msg, err = false) {
-  const t = $('#toast');
-  t.textContent = msg; t.className = 'on' + (err ? ' err' : '');
-  clearTimeout(t._h); t._h = setTimeout(() => (t.className = ''), 2600);
+  const el = document.createElement('div');
+  el.className = `toast toast-${err ? 'err' : 'ok'}`; el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.classList.add('show'), 10);
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, err ? 5000 : 2500);
+}
+window.wlToast = toast;
+// กล่องโต้ตอบแบบ WL Admin · คืนค่าฟอร์มเป็น object หรือ null ถ้ากดยกเลิก
+function modal(title, bodyHtml, { okText = 'บันทึก', cancelText = 'ยกเลิก' } = {}) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>
+      <form class="modal-body">${bodyHtml}<div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-x>${esc(cancelText)}</button>
+        <button type="submit" class="btn btn-primary">${esc(okText)}</button></div></form></div>`;
+    document.body.appendChild(wrap);
+    const form = $('form', wrap);
+    const close = (v) => { wrap.remove(); resolve(v); };
+    form.onsubmit = (e) => { e.preventDefault(); close(Object.fromEntries(new FormData(form).entries())); };
+    $('[data-x]', wrap).onclick = () => close(null);
+    wrap.onclick = (e) => { if (e.target === wrap) close(null); };
+    setTimeout(() => $('input,select,textarea', form)?.focus(), 30);
+  });
 }
 async function run(p) {
   const { data, error } = await p;
@@ -41,14 +79,9 @@ async function run(p) {
   return data;
 }
 // กล่องถามข้อความ (แทน prompt ที่ใช้ไม่สะดวกบนมือถือ)
-function ask(title, label) {
-  return new Promise((resolve) => {
-    const d = $('#dlg'), f = $('#dlg-form');
-    f.innerHTML = `<h2>${esc(title)}</h2><label>${esc(label)}</label><input name="v" required>
-      <div class="row" style="margin-top:14px"><button class="btn ghost" value="no" formnovalidate>ยกเลิก</button><button class="btn" value="ok">ตกลง</button></div>`;
-    d.onclose = () => resolve(d.returnValue === 'ok' ? f.v.value.trim() : null);
-    d.returnValue = ''; d.showModal(); f.v.focus();
-  });
+async function ask(title, label) {
+  const r = await modal(title, `<label>${esc(label)}<input type="text" name="v" required></label>`, { okText: 'ตกลง' });
+  return r ? r.v.trim() : null;
 }
 
 // ---------- เริ่มต้น ----------
@@ -58,7 +91,9 @@ async function boot() {
   if (!S.user) return renderLogin();
   S.profile = (await run(sb.from('profiles').select('id, full_name, role').eq('id', S.user.id).maybeSingle())) ?? null;
   if (!S.profile || S.profile.role === 'pending') {
-    app.innerHTML = `<div class="login card"><p>บัญชียังรออนุมัติจากผู้ดูแลระบบ WL Admin</p><button class="btn ghost" id="out">ออกจากระบบ</button></div>`;
+    app.innerHTML = `<div class="login"><div class="login-book">${loginCover()}<div class="login-form">
+      <h1>รออนุมัติ</h1><p class="muted">บัญชียังรออนุมัติจากผู้ดูแลระบบ WL Admin</p>
+      <button class="btn btn-ghost" id="out">ออกจากระบบ</button></div></div></div>`;
     $('#out').onclick = signOut; return;
   }
   await loadBase();
@@ -74,12 +109,21 @@ async function loadBase() {
 }
 async function signOut() { await sb.auth.signOut(); location.reload(); }
 
+// ปกหน้าเข้าสู่ระบบ (แบบ WL Admin)
+const loginCover = () => `<div class="login-cover">
+    <a class="login-back" href="../" title="กลับหน้าทางเข้า Wangluek (Y.N.) Connected">← กลับหน้าทางเข้า</a>
+    <div class="plate"><img class="logo" src="img/logo.svg" alt=""><div><b>WL Saraban</b><span>สารบรรณหนังสือ บ้านวังลึก (ย.น.)</span></div></div>
+    <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
+    <small style="opacity:.75">ใช้บัญชีเดียวกับ WL Admin</small>
+    <small style="opacity:.6">เวอร์ชัน ${VERSION}</small></div>`;
 function renderLogin() {
-  app.innerHTML = `<form class="login card" id="lf">
-    <div class="brand"><b>WL <span class="gold">Saraban</span></b><div class="muted">ระบบสารบรรณ · ใช้บัญชีเดียวกับ WL Admin</div></div>
-    <label>อีเมล</label><input name="email" type="email" autocomplete="username" required>
-    <label>รหัสผ่าน</label><input name="pw" type="password" autocomplete="current-password" required>
-    <button class="btn" style="width:100%;margin-top:16px">เข้าสู่ระบบ</button></form>`;
+  app.innerHTML = `<div class="login"><div class="login-book">${loginCover()}
+    <div class="login-form"><h1>เข้าสู่ระบบ</h1>
+      <form id="lf">
+        <label>อีเมล<input name="email" type="email" autocomplete="username" required></label>
+        <label>รหัสผ่าน<input name="pw" type="password" autocomplete="current-password" required></label>
+        <button class="btn btn-primary" type="submit" style="justify-content:center">เข้าสู่ระบบ</button>
+      </form></div></div></div>`;
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -89,24 +133,64 @@ function renderLogin() {
 }
 
 // ---------- โครงหน้า ----------
+// โครงหน้าแบบ WL Admin: แถบซ้าย (คอม) · แถบล่าง + "เพิ่มเติม" (มือถือ) · แถบบน
 const PAGES = [
-  { id: 'issue', i: '＋', t: 'ออกเลข' },
-  { id: 'mine', i: '☰', t: 'เลขของฉัน' },
-  { id: 'book', i: '▤', t: 'ทะเบียน' },
-  { id: 'manage', i: '✓', t: 'จัดการ', need: isClerk },
-  { id: 'settings', i: '⚙', t: 'ตั้งค่า', need: isAdmin },
+  { id: 'issue', icon: 'issue', t: 'ออกเลข' },
+  { id: 'mine', icon: 'mine', t: 'เลขของฉัน' },
+  { id: 'book', icon: 'book', t: 'ทะเบียน' },
+  { id: 'manage', icon: 'manage', t: 'จัดการ', need: isClerk },
+  { id: 'settings', icon: 'setup', t: 'ตั้งค่า', need: isAdmin },
 ];
+const VIEWS = { issue: pageIssue, mine: pageMine, book: pageBook, manage: pageManage, settings: pageSettings };
+let navCtl = null;
+const allowed = () => PAGES.filter((p) => !p.need || p.need());
 function render() {
-  const pages = PAGES.filter((p) => !p.need || p.need());
-  app.innerHTML = `<div class="shell">
-    <div class="top"><b>WL <span class="gold">Saraban</span></b><span class="who">${esc(S.profile.full_name)} · <a href="#" id="out" style="color:inherit">ออก</a></span></div>
-    ${isTest() ? '<div class="testbar">โหมดทดสอบ · เลขที่ออกตอนนี้เป็นเลขทดสอบ</div>' : ''}
-    <nav class="nav">${pages.map((p) => `<button data-p="${p.id}" class="${p.id === S.page ? 'on' : ''}"><span class="i">${p.i}</span>${p.t}</button>`).join('')}</nav>
-    <main class="main" id="main"></main></div>`;
-  $('#out').onclick = (e) => { e.preventDefault(); signOut(); };
-  app.querySelectorAll('.nav button').forEach((b) => (b.onclick = () => { S.page = b.dataset.p; render(); }));
-  ({ issue: pageIssue, mine: pageMine, book: pageBook, manage: pageManage, settings: pageSettings })[S.page]();
+  const pages = allowed();
+  const labels = Object.fromEntries(pages.map((p) => [p.id, p.t]));
+  const item = (p) => `<a href="#${p.id}" data-v="${p.id}">${icon(p.icon)}<span>${labelHtml(p.t)}</span></a>`;
+  const name = S.profile.full_name || S.user.email || '';
+  const roleText = isAdmin() ? 'ผู้ดูแลระบบ' : isClerk() ? 'ธุรการ' : 'ครู';
+  app.innerHTML = `
+    <div class="shell">
+      <aside class="side no-print">
+        <div class="brand"><img class="mark" src="img/logo.svg" alt=""><b>WL Saraban</b>
+          <small>${esc(S.settings?.school_name ? 'โรงเรียน' + S.settings.school_name : 'สารบรรณหนังสือ')}</small>
+          <small class="ver">เวอร์ชัน ${VERSION}</small></div>
+        <nav class="nav">
+          ${pages.filter((p) => !p.need).map(item).join('')}
+          ${pages.some((p) => p.need) ? `<div class="sec">ธุรการ / ผู้ดูแล</div>${pages.filter((p) => p.need).map(item).join('')}` : ''}
+          <div class="sec">แอปในเครือ</div>
+          ${SIBLINGS.map((s) => `<a href="${esc(s.url)}" class="ext">${icon('link')}<span>${esc(s.name)}</span></a>`).join('')}
+        </nav>
+      </aside>
+      <main class="main">
+        <header class="topbar no-print">
+          <div class="tb-title"><b id="tb-title"></b><small>${isTest() ? 'โหมดทดสอบ' : 'ใช้งานจริง'}</small></div>
+          <div class="tb-user"><span class="avatar" aria-hidden="true">${esc((name.replace(/^(ครู|นาย|นางสาว|นาง)\s*/, '').replace(/^[เแโใไ]/, '')[0]) || '?')}</span>
+            <span class="nm"><b title="${esc(name)}">${esc(name)}</b><small>${roleText}</small></span>
+            <button class="btn btn-sm" id="out" title="ออกจากระบบ" aria-label="ออกจากระบบ">${icon('logout')}</button></div>
+        </header>
+        <div class="main-pad"><div class="main-inner" id="view" tabindex="-1">
+          ${isTest() ? '<div class="testbar">โหมดทดสอบ · เลขที่ออกตอนนี้เป็นเลขทดสอบ</div>' : ''}
+          <div id="main" class="stack" style="gap:22px"></div></div></div>
+      </main>
+    </div>
+    <div id="bnav-root"></div>`;
+  $('#out').onclick = signOut;
+  navCtl = mountNav($('#bnav-root'), { labels, ok: pages.map((p) => p.id), version: VERSION, ext: SIBLINGS });
+  go();
 }
+// เปลี่ยนหน้าตาม #hash
+function go() {
+  const ids = allowed().map((p) => p.id);
+  const h = location.hash.slice(1);
+  S.page = ids.includes(h) ? h : 'issue';
+  app.querySelectorAll('.nav a[data-v]').forEach((a) => a.classList.toggle('on', a.dataset.v === S.page));
+  navCtl?.setView(S.page); navCtl?.close();
+  const t = $('#tb-title'); if (t) t.textContent = PAGES.find((p) => p.id === S.page).t;
+  VIEWS[S.page]();
+}
+window.addEventListener('hashchange', () => { if ($('#main')) go(); });
 const regOptions = (sel) => S.registers.filter((r) => r.active)
   .map((r) => `<option value="${r.id}" ${r.id === sel ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
 
@@ -114,21 +198,22 @@ const regOptions = (sel) => S.registers.filter((r) => r.active)
 function pageIssue() {
   const m = $('#main');
   let mode = 'used';
-  m.innerHTML = `<div class="split"><div class="card"><h1>ออกเลข</h1>
-    <div class="tabs" id="mt"><button data-m="used" class="on">ออกเลข</button><button data-m="reserved">จองเลข</button><button data-m="spare">เลขสำรองย้อนหลัง</button></div>
-    <form id="f"><label>ทะเบียน</label><select name="reg">${regOptions()}</select>
-      <label>เรื่อง</label><input name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">
-      <div id="extra"></div>
-      <button class="btn" style="width:100%;margin-top:16px" id="go">ออกเลข</button></form>
+  m.innerHTML = `${head('ออกเลข', 'ออกเลข จองเลข หรือขอเลขสำรองย้อนหลัง')}
+    <div class="split"><div class="card">
+    <div class="tabs" id="mt"><button type="button" data-m="used" class="on">ออกเลข</button><button type="button" data-m="reserved">จองเลข</button><button type="button" data-m="spare">เลขสำรองย้อนหลัง</button></div>
+    <form id="f" class="stack">${field('ทะเบียน', `<select name="reg">${regOptions()}</select>`)}
+      ${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
+      <div id="extra" class="stack"></div>
+      <button class="btn btn-primary" type="submit" style="justify-content:center" id="go">ออกเลข</button></form>
     <div id="out"></div></div>
-    <div class="card"><h2>เลขล่าสุดในทะเบียนนี้</h2><div id="recent"></div></div></div>`;
+    <div class="card"><h2 class="card-title">${icon('mine')}เลขล่าสุดในทะเบียนนี้</h2><div id="recent"></div></div></div>`;
   const f = $('#f');
   const extra = () => {
     $('#extra').innerHTML = mode === 'reserved' ? '<p class="muted">กรอกรายละเอียดภายหลังได้ที่หน้า "เลขของฉัน"</p>'
-      : `<label>ถึง / จาก</label><input name="party">
-         <label>${mode === 'spare' ? 'วันที่ของหนังสือ (ย้อนหลัง)' : 'วันที่ของหนังสือ'}</label>
-         <input name="day" type="date" value="${mode === 'spare' ? '' : today()}" ${mode === 'spare' ? `max="${yesterday()}" required` : ''}>
-         ${mode === 'spare' ? '<label>เหตุผลที่ใช้เลขย้อนหลัง</label><input name="reason" required>' : ''}`;
+      : `${field('ถึง / จาก', '<input type="text" name="party">')}
+         ${field(mode === 'spare' ? 'วันที่ของหนังสือ (ย้อนหลัง)' : 'วันที่ของหนังสือ',
+           `<input name="day" type="date" value="${mode === 'spare' ? '' : today()}" ${mode === 'spare' ? `max="${yesterday()}" required` : ''}>`)}
+         ${mode === 'spare' ? field('เหตุผลที่ใช้เลขย้อนหลัง', '<input type="text" name="reason" required>') : ''}`;
     $('#go').textContent = { used: 'ออกเลข', reserved: 'จองเลข', spare: 'ขอเลขสำรอง' }[mode];
   };
   $('#mt').onclick = (e) => {
@@ -144,9 +229,9 @@ function pageIssue() {
       const row = mode === 'spare'
         ? await run(sb.rpc('sb_use_spare', { p_register: reg, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value }))
         : await run(sb.rpc('sb_issue', { p_register: reg, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null }));
-      $('#out').innerHTML = `<div class="result"><div class="muted">${esc(regName(row.register_id))} ${row.is_test ? '<span class="badge test">ทดสอบ</span>' : ''}</div>
+      $('#out').innerHTML = `<div class="result"><div class="muted">${esc(regName(row.register_id))} ${row.is_test ? testChip : ''}</div>
         <div class="no">${esc(dig(row.full_no))}</div><div class="muted">${esc(row.subject)}</div>
-        <button class="btn gold sm" id="cp" style="margin-top:8px">คัดลอกเลข</button></div>`;
+        <button type="button" class="btn btn-sm" id="cp">${icon('copy')}คัดลอกเลข</button></div>`;
       $('#cp').onclick = () => navigator.clipboard.writeText(dig(row.full_no)).then(() => toast('คัดลอกแล้ว'));
       f.subject.value = ''; if (f.party) f.party.value = ''; if (f.reason) f.reason.value = '';
       recent(reg);
@@ -158,19 +243,19 @@ async function recent(regId) {
   const reg = S.registers.find((r) => r.id === regId); if (!reg) return;
   const rows = await run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)')
     .eq('register_id', regId).eq('year', yearOf(reg)).eq('is_test', isTest()).order('seq', { ascending: false }).limit(10));
-  $('#recent').innerHTML = rows.length ? table(rows, { who: true }) : '<p class="muted">ยังไม่มีเลขในปีนี้</p>';
+  $('#recent').innerHTML = rows.length ? table(rows, { who: true }) : '<div class="empty">ยังไม่มีเลขในปีนี้</div>';
 }
 
 // ---------- ตารางเลข ----------
 function table(rows, { who = false, actions = null } = {}) {
-  return `<table class="list"><thead><tr><th>เลขที่</th><th>เรื่อง</th><th>ถึง/จาก</th><th>วันที่</th><th>สถานะ</th>${who ? '<th>ผู้ออก</th>' : ''}${actions ? '<th></th>' : ''}</tr></thead><tbody>
-    ${rows.map((r) => `<tr><td class="no" data-l="เลขที่">${esc(dig(r.full_no))}${r.is_test ? ' <span class="badge test">ทดสอบ</span>' : ''}</td>
-      <td data-l="เรื่อง">${esc(r.subject)}${r.reason ? `<div class="muted">ย้อนหลัง: ${esc(r.reason)}</div>` : ''}${r.cancel_reason ? `<div class="muted">ยกเลิก: ${esc(r.cancel_reason)}</div>` : ''}</td>
+  return `<div class="tbl-wrap"><table class="tbl tbl-card"><thead><tr><th>เลขที่</th><th>เรื่อง</th><th>ถึง/จาก</th><th>วันที่</th><th>สถานะ</th>${who ? '<th>ผู้ออก</th>' : ''}${actions ? '<th></th>' : ''}</tr></thead><tbody>
+    ${rows.map((r) => `<tr><td class="no tc-ttl">${esc(dig(r.full_no))}${r.is_test ? ` ${testChip}` : ''}</td>
+      <td data-l="เรื่อง">${esc(r.subject)}${r.reason ? `<div class="sub">ย้อนหลัง: ${esc(r.reason)}</div>` : ''}${r.cancel_reason ? `<div class="sub">ยกเลิก: ${esc(r.cancel_reason)}</div>` : ''}</td>
       <td data-l="ถึง/จาก">${esc(r.party)}</td>
       <td data-l="วันที่">${r.spare_for && r.status.startsWith('spare') ? 'สำรองของ ' + thDate(r.spare_for) : thDate(r.doc_date)}</td>
       <td data-l="สถานะ">${badge(r.status)}</td>
       ${who ? `<td data-l="ผู้ออก">${esc(r.profiles?.full_name ?? '')}</td>` : ''}
-      ${actions ? `<td data-l="">${actions(r)}</td>` : ''}</tr>`).join('')}</tbody></table>`;
+      ${actions ? `<td class="tc-act">${actions(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 // ปุ่มในตาราง: แก้ / ยกเลิก / ปิดเลขสำรอง
 function bindActions(el, reload) {
@@ -191,32 +276,27 @@ function bindActions(el, reload) {
 }
 async function fillForm(id, reload) {
   const r = await run(sb.from('sb_numbers').select('*').eq('id', id).single());
-  const d = $('#dlg'), f = $('#dlg-form');
-  f.innerHTML = `<h2>รายละเอียดเลข ${esc(dig(r.full_no))}</h2>
-    <label>เรื่อง</label><input name="subject" value="${esc(r.subject)}" required>
-    <label>ถึง / จาก</label><input name="party" value="${esc(r.party)}">
-    <label>วันที่ของหนังสือ</label><input name="day" type="date" value="${r.doc_date ?? ''}">
-    <div class="row" style="margin-top:14px"><button class="btn ghost" value="no" formnovalidate>ปิด</button><button class="btn" value="ok">บันทึก</button></div>`;
-  d.onclose = async () => {
-    if (d.returnValue !== 'ok') return;
-    await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject.value, p_party: f.party.value, p_doc_date: f.day.value || null }));
-    toast('บันทึกแล้ว'); reload();
-  };
-  d.returnValue = ''; d.showModal();
+  const f = await modal(`รายละเอียดเลข ${dig(r.full_no)}`, `
+    <label>เรื่อง<input type="text" name="subject" value="${esc(r.subject)}" required></label>
+    <label>ถึง / จาก<input type="text" name="party" value="${esc(r.party)}"></label>
+    <label>วันที่ของหนังสือ<input name="day" type="date" value="${r.doc_date ?? ''}"></label>`, { cancelText: 'ปิด' });
+  if (!f) return;
+  await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject, p_party: f.party, p_doc_date: f.day || null }));
+  toast('บันทึกแล้ว'); reload();
 }
 const ownActions = (r) => (['used', 'reserved'].includes(r.status)
-  ? `<div class="row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-a="fill" data-id="${r.id}">${r.status === 'reserved' ? 'กรอก' : 'แก้'}</button><button class="btn danger sm" data-a="cancel" data-id="${r.id}">ยกเลิก</button></div>` : '');
+  ? `<div class="acts"><button type="button" class="btn btn-sm" data-a="fill" data-id="${r.id}">${r.status === 'reserved' ? 'กรอก' : 'แก้'}</button><button type="button" class="btn btn-sm btn-danger" data-a="cancel" data-id="${r.id}">ยกเลิก</button></div>` : '');
 
 // ---------- เลขของฉัน ----------
 async function pageMine() {
   const m = $('#main');
-  m.innerHTML = '<div class="card"><h1>เลขของฉัน</h1><div id="l" class="muted">กำลังโหลด…</div></div>';
+  m.innerHTML = `${head('เลขของฉัน', 'เลขที่คุณออกหรือจองไว้ · กรอกรายละเอียดหรือยกเลิกได้')}<div id="l" class="muted">กำลังโหลด…</div>`;
   const load = async () => {
     const rows = await run(sb.from('sb_numbers').select('*').eq('issued_by', S.user.id).eq('is_test', isTest())
       .order('issued_at', { ascending: false }).limit(200));
     $('#l').innerHTML = rows.length
       ? table(rows.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { actions: ownActions })
-      : '<p class="muted">ยังไม่มีเลข</p>';
+      : '<div class="empty">ยังไม่มีเลข</div>';
   };
   bindActions($('#l'), load); load();
 }
@@ -225,17 +305,17 @@ async function pageMine() {
 async function pageBook() {
   const m = $('#main');
   const reg0 = S.registers.find((r) => r.active);
-  m.innerHTML = `<div class="card"><h1>ทะเบียน</h1>
-    <div class="row"><div><label>ทะเบียน</label><select id="r">${regOptions(reg0?.id)}</select></div>
-      <div><label>ปี พ.ศ.</label><input id="y" type="number" value="${reg0 ? yearOf(reg0) : ''}"></div>
-      <div style="flex:2"><label>ค้นหา (เรื่อง ถึง/จาก เลขที่)</label><input id="q"></div></div>
-    ${isClerk() ? '<div style="margin-top:12px"><button class="btn gold sm" id="xl">ดาวน์โหลด Excel</button></div>' : ''}</div>
-    <div class="card" id="l"></div>`;
+  m.innerHTML = `<div class="page-head"><div><h1>ทะเบียน</h1><p>ดูและค้นหาเลขในแต่ละทะเบียน</p></div>
+    <div class="row">${field('ทะเบียน', `<select id="r">${regOptions(reg0?.id)}</select>`)}
+      ${field('ปี พ.ศ.', `<input id="y" type="number" value="${reg0 ? yearOf(reg0) : ''}">`)}
+      ${field('ค้นหา (เรื่อง ถึง/จาก เลขที่)', '<input type="text" id="q">', 'grow')}
+      ${isClerk() ? `<button type="button" class="btn" id="xl">${icon('excel')}ดาวน์โหลด Excel</button>` : ''}</div></div>
+    <div id="l"></div>`;
   let rows = [];
   const show = () => {
     const q = $('#q').value.trim().toLowerCase();
     const list = q ? rows.filter((r) => `${r.full_no} ${dig(r.full_no)} ${r.subject} ${r.party}`.toLowerCase().includes(q)) : rows;
-    $('#l').innerHTML = list.length ? table(list, { who: true, actions: isClerk() ? clerkActions : null }) : '<p class="muted">ไม่มีรายการ</p>';
+    $('#l').innerHTML = list.length ? table(list, { who: true, actions: isClerk() ? clerkActions : null }) : '<div class="empty">ไม่มีรายการ</div>';
   };
   const load = async () => {
     rows = await run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)')
@@ -247,7 +327,7 @@ async function pageBook() {
   bindActions($('#l'), load);
   load();
 }
-const clerkActions = (r) => (r.status === 'spare' ? `<button class="btn ghost sm" data-a="void" data-id="${r.id}">ปิดไม่ใช้</button>` : ownActions(r));
+const clerkActions = (r) => (r.status === 'spare' ? `<button type="button" class="btn btn-sm" data-a="void" data-id="${r.id}">ปิดไม่ใช้</button>` : ownActions(r));
 
 function exportXlsx(name, year, rows) {
   const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
@@ -262,16 +342,17 @@ function exportXlsx(name, year, rows) {
 // ---------- จัดการ (ธุรการ) ----------
 async function pageManage() {
   const m = $('#main');
-  m.innerHTML = `<div class="card"><h1>เลขจองค้างเกิน 7 วัน</h1><div id="old" class="muted">กำลังโหลด…</div></div>
-    <div class="card"><h2>เลขสำรองว่าง</h2><div id="sp" class="muted">กำลังโหลด…</div></div>`;
+  m.innerHTML = `${head('จัดการ', 'งานของธุรการ: เลขจองค้าง และเลขสำรองว่าง')}
+    <div class="card"><h2 class="card-title">${icon('period')}เลขจองค้างเกิน 7 วัน</h2><div id="old" class="muted">กำลังโหลด…</div></div>
+    <div class="card"><h2 class="card-title">${icon('backdate')}เลขสำรองว่าง</h2><div id="sp" class="muted">กำลังโหลด…</div></div>`;
   const load = async () => {
     const cut = new Date(Date.now() + 7 * 3600e3 - 7 * 864e5).toISOString().slice(0, 10);
     const [old, sp] = await Promise.all([
       run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)').eq('status', 'reserved').eq('is_test', isTest()).lte('issue_day', cut).order('issue_day')),
       run(sb.from('sb_numbers').select('*').eq('status', 'spare').eq('is_test', isTest()).order('spare_for', { ascending: false }).order('seq').limit(100)),
     ]);
-    $('#old').innerHTML = old.length ? table(old.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { who: true, actions: ownActions }) : '<p class="muted">ไม่มี</p>';
-    $('#sp').innerHTML = sp.length ? table(sp.map((r) => ({ ...r, subject: regName(r.register_id) })), { actions: clerkActions }) : '<p class="muted">ไม่มี</p>';
+    $('#old').innerHTML = old.length ? table(old.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { who: true, actions: ownActions }) : '<div class="empty">ไม่มี</div>';
+    $('#sp').innerHTML = sp.length ? table(sp.map((r) => ({ ...r, subject: regName(r.register_id) })), { actions: clerkActions }) : '<div class="empty">ไม่มี</div>';
   };
   bindActions($('#old'), load); bindActions($('#sp'), load);
   load();
@@ -283,29 +364,30 @@ async function pageSettings() {
   const staff = await run(sb.from('profiles').select('id, full_name, role').in('role', ['teacher', 'admin']).order('full_name'));
   const roles = await run(sb.from('sb_roles').select('*'));
   const has = (u, r) => roles.some((x) => x.user_id === u && x.role === r);
-  m.innerHTML = `<div class="card"><h1>ข้อมูลสถานศึกษา</h1><form id="sf">
-      <label>ชื่อโรงเรียน</label><input name="school_name" value="${esc(st.school_name)}">
-      <label>รหัสหนังสือ (ใช้แทนคำว่า {รหัส})</label><input name="doc_code" value="${esc(st.doc_code)}">
-      <label><input type="checkbox" name="thai_digits" ${st.thai_digits ? 'checked' : ''}> แสดงเลขไทย</label>
-      <button class="btn" style="margin-top:12px">บันทึก</button></form></div>
-    <div class="card"><h2>ทะเบียนและรูปแบบเลข</h2>
+  m.innerHTML = `${head('ตั้งค่า', 'ข้อมูลสถานศึกษา ทะเบียน รูปแบบเลข บทบาท และโหมดการใช้งาน')}
+    <div class="card"><h2 class="card-title">${icon('school')}ข้อมูลสถานศึกษา</h2><form id="sf" class="stack">
+      ${field('ชื่อโรงเรียน', `<input type="text" name="school_name" value="${esc(st.school_name)}">`)}
+      ${field('รหัสหนังสือ (ใช้แทนคำว่า {รหัส})', `<input type="text" name="doc_code" value="${esc(st.doc_code)}">`)}
+      <label class="field chk-line"><input type="checkbox" name="thai_digits" ${st.thai_digits ? 'checked' : ''}> แสดงเลขไทย</label>
+      <div><button class="btn btn-primary" type="submit">บันทึก</button></div></form></div>
+    <div class="card"><h2 class="card-title">${icon('book')}ทะเบียนและรูปแบบเลข</h2>
       <p class="muted">คำแทนที่: {รหัส} {เลข} {ปี} · จำนวนหลัก 0 = ไม่เติม 0 · วันเริ่มปี รูปแบบ เดือน-วัน เช่น 01-01 · แก้แล้วมีผลกับเลขที่ออกหลังจากนี้</p>
-      <div style="overflow-x:auto"><table class="edit" id="rt"><thead><tr><th>ลำดับ</th><th>ชื่อ</th><th>รูปแบบ</th><th>หลัก</th><th>เริ่มปี</th><th>สำรอง/วัน</th><th>เปิด</th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="tbl" id="rt"><thead><tr><th>ลำดับ</th><th>ชื่อ</th><th>รูปแบบ</th><th>หลัก</th><th>เริ่มปี</th><th>สำรอง/วัน</th><th>เปิด</th></tr></thead><tbody>
       ${S.registers.map((r) => `<tr data-id="${r.id}"><td><input name="sort" type="number" value="${r.sort}" style="width:60px"></td>
-        <td><input name="name" value="${esc(r.name)}"></td><td><input name="format" value="${esc(r.format)}"></td>
+        <td><input type="text" name="name" value="${esc(r.name)}"></td><td><input type="text" name="format" value="${esc(r.format)}"></td>
         <td><input name="digits" type="number" min="0" max="6" value="${r.digits}" style="width:60px"></td>
-        <td><input name="year_start_md" value="${r.year_start_md}" style="width:80px"></td>
+        <td><input type="text" name="year_start_md" value="${r.year_start_md}" style="width:80px"></td>
         <td><input name="reserve_per_day" type="number" min="0" max="10" value="${r.reserve_per_day}" style="width:60px"></td>
         <td><input name="active" type="checkbox" ${r.active ? 'checked' : ''}></td></tr>`).join('')}</tbody></table></div>
-      <div class="row" style="margin-top:12px"><button class="btn" id="rs">บันทึกทะเบียน</button><button class="btn ghost" id="ra">เพิ่มทะเบียน</button></div></div>
-    <div class="card"><h2>บทบาทบุคลากร</h2><p class="muted">ครูทุกคนออกเลขได้อยู่แล้ว · ผู้ดูแลของ WL Admin เป็นผู้ดูแลระบบนี้ด้วย</p>
-      <div style="overflow-x:auto"><table class="edit" id="pt"><thead><tr><th>ชื่อ</th><th>ธุรการ</th><th>ผอ./รักษาการ</th><th>ผู้ดูแล</th></tr></thead><tbody>
+      <div class="row"><button type="button" class="btn btn-primary" id="rs">บันทึกทะเบียน</button><button type="button" class="btn" id="ra">เพิ่มทะเบียน</button></div></div>
+    <div class="card"><h2 class="card-title">${icon('students')}บทบาทบุคลากร</h2><p class="muted">ครูทุกคนออกเลขได้อยู่แล้ว · ผู้ดูแลของ WL Admin เป็นผู้ดูแลระบบนี้ด้วย</p>
+      <div class="tbl-wrap"><table class="tbl" id="pt"><thead><tr><th>ชื่อ</th><th>ธุรการ</th><th>ผอ./รักษาการ</th><th>ผู้ดูแล</th></tr></thead><tbody>
       ${staff.map((p) => `<tr data-u="${p.id}"><td>${esc(p.full_name)}</td>${['clerk', 'director', 'admin'].map((r) => `<td><input type="checkbox" data-r="${r}" ${has(p.id, r) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
       </tbody></table></div></div>
-    <div class="card"><h2>โหมดการใช้งาน</h2>
+    <div class="card"><h2 class="card-title">${icon('lock')}โหมดการใช้งาน</h2>
       <p>ตอนนี้: <b>${isTest() ? 'ทดสอบ' : 'ใช้จริง'}</b>${st.live_since ? ` (เริ่มใช้จริง ${thDate(st.live_since.slice(0, 10))})` : ''}</p>
-      ${isTest() ? '<p class="muted">กดแล้วเลขทดสอบจะถูกซ่อน และเลขจริงทุกทะเบียนเริ่มจาก ๑</p><button class="btn gold" id="live">เริ่มใช้จริง</button>'
-        : '<button class="btn ghost" id="totest">กลับไปโหมดทดสอบ</button>'}</div>`;
+      ${isTest() ? '<p class="muted">กดแล้วเลขทดสอบจะถูกซ่อน และเลขจริงทุกทะเบียนเริ่มจาก ๑</p><div><button type="button" class="btn btn-primary" id="live">เริ่มใช้จริง</button></div>'
+        : '<div><button type="button" class="btn" id="totest">กลับไปโหมดทดสอบ</button></div>'}</div>`;
 
   $('#sf').onsubmit = async (e) => {
     e.preventDefault(); const f = e.target;

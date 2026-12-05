@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- โลโก้ชั่วคราวของ WL Saraban: แฟ้มหนังสือสีเทาเข้ม + ตราทอง · เปลี่ยนได้โดยวางไฟล์ใหม่ชื่อเดิม -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#2f3337"/>
+  <path d="M19 14h18l9 9v27H19z" fill="#ffffff"/>
+  <path d="M37 14v9h9" fill="#e6e9ec"/>
+  <path d="M24 28h15M24 33h15M24 38h9" stroke="#2f3337" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="42" cy="44" r="8" fill="#d9a531"/>
+  <path d="m38.5 44 2.5 2.5 4.5-5" fill="none" stroke="#2f3337" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
