@@ -28,7 +28,7 @@
 
 /* ฮีโร่: ชื่อแอปใต้โลโก้ */
 .page-head > div:first-child::before { content: "WL Saraban"; }
-.page-head > div:first-child::after { background: #fff url("../img/logo.svg") center / 44px 44px no-repeat; }
+.page-head > div:first-child::after { background: #fff url("../img/logo-64.png") center / 46px 46px no-repeat; }
 .bnav .on svg.i { box-shadow: var(--nav-hl), 0 2px 6px rgba(47, 51, 55, .18); }
 
 /* ส่วนของแอปนี้ */

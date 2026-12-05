@@ -112,7 +112,7 @@ async function signOut() { await sb.auth.signOut(); location.reload(); }
 // ปกหน้าเข้าสู่ระบบ (แบบ WL Admin)
 const loginCover = () => `<div class="login-cover">
     <a class="login-back" href="../" title="กลับหน้าทางเข้า Wangluek (Y.N.) Connected">← กลับหน้าทางเข้า</a>
-    <div class="plate"><img class="logo" src="img/logo.svg" alt=""><div><b>WL Saraban</b><span>สารบรรณหนังสือ บ้านวังลึก (ย.น.)</span></div></div>
+    <div class="plate"><img class="logo" src="img/logo-192.png" alt=""><div><b>WL Saraban</b><span>สารบรรณหนังสือ บ้านวังลึก (ย.น.)</span></div></div>
     <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
     <small style="opacity:.75">ใช้บัญชีเดียวกับ WL Admin</small>
     <small style="opacity:.6">เวอร์ชัน ${VERSION}</small></div>`;
@@ -153,7 +153,7 @@ function render() {
   app.innerHTML = `
     <div class="shell">
       <aside class="side no-print">
-        <div class="brand"><img class="mark" src="img/logo.svg" alt=""><b>WL Saraban</b>
+        <div class="brand"><img class="mark" src="img/logo-192.png" alt=""><b>WL Saraban</b>
           <small>${esc(S.settings?.school_name ? 'โรงเรียน' + S.settings.school_name : 'สารบรรณหนังสือ')}</small>
           <small class="ver">เวอร์ชัน ${VERSION}</small></div>
         <nav class="nav">
