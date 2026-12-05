@@ -1,1 +1,10 @@
-# wl-saraban
+# WL Saraban
+
+ระบบสารบรรณหนังสือ โรงเรียนบ้านวังลึก (ย.น.) · ส่วนที่ 1 ออกเลข
+
+## ติดตั้ง
+1. เปิด Supabase โปรเจกต์ของ WL Admin > SQL Editor > วางไฟล์ `supabase/saraban.sql` ทั้งไฟล์ แล้วกด Run (รันซ้ำได้)
+2. เปิด GitHub Pages ของ repo นี้ (Settings > Pages > Branch: main / root)
+3. เข้าสู่ระบบด้วยบัญชี WL Admin · ผู้ดูแล WL Admin ไปที่หน้า "ตั้งค่า" เพื่อกำหนดรูปแบบเลขและธุรการ
+
+ใช้ Publishable key เท่านั้น ห้ามใส่ Secret key หรือข้อมูลจริงใน repo
