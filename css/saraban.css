@@ -1,0 +1,49 @@
+/* =====================================================================
+   WL Saraban — ใช้โครงและสไตล์ของ WL Admin (app.css + wl-g.css คัดลอกมาไม่แก้)
+   ไฟล์นี้ทับเฉพาะสี: เทาเข้ม #2f3337 คู่ทอง #d9a531 · และคลาสเฉพาะของแอปนี้
+   ===================================================================== */
+:root:not([data-theme="dark"]) {
+  --pen: #2f3337; --on-pen: #ffffff; --pen-wash: #e3e6e9; --on-pen-wash: #1c1f22;
+  --chosen: #e3e6e9; --on-chosen: #1c1f22; --primary: #2f3337; --on-primary: #ffffff;
+  --banner: #2f3337; --cover: #2f3337; --cover-deep: #1c1f22; --cover-ink: #f0cf7a;
+  --g-primary: #2f3337; --g-on-primary: #ffffff; --g-link: #2f3337; --g-line: #2f3337; --g-focus: #2f3337;
+  --lens-bg: rgba(47, 51, 55, .14); --lens-fg: #2f3337; --g-check: #2f3337;
+  --green: #14532D; --green-wash: #DDF0E3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121416; --paper: #1d2023; --sheet: #191b1e; --surface-high: #272a2e; --surface-highest: #32363a;
+    --ink: #e3e5e8; --ink-soft: #b9bec4; --rule: #3f444a; --outline: #8b9198;
+    --pen: #d3d7dc; --on-pen: #1c1f22; --pen-wash: #3a3f44; --on-pen-wash: #e6e9ec;
+    --chosen: #3a3f44; --on-chosen: #e6e9ec; --primary: #d3d7dc; --on-primary: #1c1f22;
+    --inv: #e3e5e8; --on-inv: #2a2d31; --inv-pen: #d9a531;
+    --banner: #2a2d31; --cover: #2a2d31; --cover-deep: #141618; --cover-ink: #f0cf7a;
+    --green: #7fd4a5; --green-wash: #1a3a2b; --g-ok-bg: #1a3a2b; --g-ok-fg: #bfe8cf;
+    --g-primary: #2a2d31; --g-on-primary: #f1f2f4;
+    --g-link: var(--pen); --g-line: var(--pen); --g-focus: var(--pen); --g-check: var(--pen); --g-on-check: var(--on-pen);
+    --lens-bg: color-mix(in srgb, var(--pen) 22%, transparent); --lens-fg: var(--pen);
+    color-scheme: dark;
+  }
+}
+
+/* ฮีโร่: ชื่อแอปใต้โลโก้ */
+.page-head > div:first-child::before { content: "WL Saraban"; }
+.page-head > div:first-child::after { background: #fff url("../img/logo-64.png") center / 46px 46px no-repeat; }
+.bnav .on svg.i { box-shadow: var(--nav-hl), 0 2px 6px rgba(47, 51, 55, .18); }
+
+/* ส่วนของแอปนี้ */
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.field.grow { flex: 1 1 220px; }
+.field input:not([type=checkbox]), .field select { width: 100%; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .split { grid-template-columns: minmax(0, 1fr); } }
+.testbar { background: var(--amber-wash); color: var(--on-amber-wash, var(--amber)); text-align: center; font-size: .9rem; padding: 6px 12px; border-radius: 14px; }
+.result { border: 2px solid var(--g-gold); border-radius: 20px; padding: 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.result .no { font-size: 2rem; font-weight: 700; letter-spacing: .02em; }
+td.no { font-weight: 600; white-space: nowrap; }
+.tbl td .sub { font-size: .85rem; color: var(--ink-soft); }
+.tbl input[type=text], .tbl input[type=number] { min-height: 40px; }
+.chk-line { flex-direction: row !important; align-items: center; justify-content: flex-start; gap: 10px !important; color: var(--ink) !important; }
+input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--g-check); }
+.acts { display: flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
+@media (max-width: 640px) { .page-head > .row > .field.grow { grid-column: 1 / -1; } }
