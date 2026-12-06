@@ -7,7 +7,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue' };
-const VERSION = '2569.12.6-1';
+const VERSION = '2569.12.6-2';
 // แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
 const SIBLINGS = [
   { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
@@ -56,17 +56,17 @@ const secChip = (s) => (s && s !== 'normal' ? `<span class="chip chip-bad">${ico
 const FN = `${SUPABASE_URL}/functions/v1/saraban-files`;
 const MAX_FILE = 100 * 1048576;
 const PART = 8 * 1048576;   // ส่งเข้า Drive ทีละ 8 MB (ทวีคูณของ 256 KB)
-const ACCEPT = '.pdf,.doc,.docx,image/*';
+const ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.bmp,.heic,.heif';
 const EXT_MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif' };
 const mimeOf = (f) => f.type || EXT_MIME[(f.name.split('.').pop() || '').toLowerCase()] || '';
-const viewable = (mime) => mime === 'application/pdf' || /^image\/(jpeg|png|gif|webp|svg\+xml|bmp)$/.test(mime);
+const viewable = (mime) => mime === 'application/pdf' || /^image\/(jpeg|png|gif|webp|bmp)$/.test(mime);
 const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 // ตรวจไฟล์ก่อนส่ง · คืนข้อความผิดพลาดหรือ ''
 function checkFiles(files) {
   for (const f of files) {
     if (f.size > MAX_FILE) return `${f.name} ใหญ่เกิน 100 MB`;
-    if (!/^(application\/pdf|image\/|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)/.test(mimeOf(f)))
+    if (!/^(application\/pdf|image\/(jpeg|png|gif|webp|bmp|heic|heif)$|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)/.test(mimeOf(f)))
       return `${f.name}: แนบได้เฉพาะ PDF รูปภาพ หรือ Word`;
   }
   return '';
@@ -93,7 +93,10 @@ async function uploadFile(numberId, f, onProg) {
       try { res = await fetch(s.url, { method: 'PUT', headers: { 'Content-Range': `bytes ${start}-${end - 1}/${f.size}` }, body: f.slice(start, end) }); break; }
       catch (e) { if (tries >= 2) throw new Error('ส่งไฟล์ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่'); }
     }
-    if (res.status === 308) { start = end; onProg?.(start / f.size); continue; }
+    if (res.status === 308) {   // Drive บอกว่ารับถึงไบต์ไหนใน Range (อาจรับไม่ครบส่วน)
+      const got = /bytes=0-(\d+)/.exec(res.headers.get('Range') || '');
+      start = got ? +got[1] + 1 : end; onProg?.(start / f.size); continue;
+    }
     if (res.ok) { done = await res.json(); onProg?.(1); break; }
     throw new Error(`Drive ตอบ ${res.status}`);
   }
@@ -129,7 +132,8 @@ async function fetchFile(file, onProg) {
     if (total) onProg?.(from / total);
     if (!total || !buf.byteLength || from >= total) break;
   }
-  return new Blob(parts, { type: file.mime || 'application/octet-stream' });
+  // ชนิดที่ไม่อยู่ในรายการเปิดได้ ให้เป็น octet-stream กันเบราว์เซอร์รันเนื้อหาในไฟล์
+  return new Blob(parts, { type: viewable(file.mime) ? file.mime : 'application/octet-stream' });
 }
 // เปิดไฟล์: PDF/รูปแสดงในแอป · Word (และชนิดอื่น) ดาวน์โหลด
 async function openFile(file) {

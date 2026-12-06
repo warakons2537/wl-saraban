@@ -17,7 +17,8 @@ const ORIGINS = (Deno.env.get('ALLOWED_ORIGINS') || 'https://warakons2537.github
 const MAX = 100 * 1024 * 1024;   // 100 MB ต่อไฟล์
 const PART = 8 * 1024 * 1024;    // ส่งไฟล์กลับทีละ 8 MB กันหมดเวลา
 const DRIVE = 'https://www.googleapis.com';
-const TYPES = /^(application\/pdf|image\/[\w.+-]+|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/;
+// ไม่รับ SVG: เปิดในแท็บใหม่แล้วสคริปต์ในไฟล์ทำงานในเว็บแอปได้
+const TYPES = /^(application\/pdf|image\/(jpeg|png|gif|webp|bmp|heic|heif)|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$/;
 
 class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
