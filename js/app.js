@@ -1,4 +1,4 @@
-// WL Saraban · ส่วนที่ 1 ออกเลข
+// WL Saraban · ส่วนที่ 1 ออกเลข + 1.1 แนบไฟล์/ชั้นความลับ
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { icon } from './icons.js';
 import { mountNav, labelHtml } from './navbar.js';
@@ -7,7 +7,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue' };
-const VERSION = '2569.12.5-2';
+const VERSION = '2569.12.6-2';
 // แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
 const SIBLINGS = [
   { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
@@ -39,12 +39,208 @@ const head = (title, sub = '') => `<div class="page-head"><div><h1>${esc(title)}
 const field = (label, input, cls = '') => `<label class="field ${cls}">${esc(label)}${input}</label>`;
 const isClerk = () => S.profile?.role === 'admin' || S.roles.includes('clerk') || S.roles.includes('admin');
 const isAdmin = () => S.profile?.role === 'admin' || S.roles.includes('admin');
+const isDirector = () => S.roles.includes('director');
+const canSetAccess = () => isClerk() || isDirector();   // แก้ชั้นความลับภายหลัง: ธุรการ ผอ. ผู้ดูแล
 const isTest = () => S.settings?.mode === 'test';
 const regName = (id) => S.registers.find((r) => r.id === id)?.name ?? '';
 const yearOf = (reg, day = today()) => {   // ตรงกับ sb_year_of ในฐานข้อมูล
   const y = +day.slice(0, 4);
   return (day.slice(5) < reg.year_start_md ? y - 1 : y) + 543;
 };
+
+// ---------- ชั้นความลับ + ไฟล์แนบ (ส่วน 1.1) ----------
+const SECRECY = { normal: 'ปกติ', secret: 'ลับ', very_secret: 'ลับมาก', top_secret: 'ลับที่สุด' };
+const secOptions = (sel = 'normal') => Object.entries(SECRECY)
+  .map(([k, t]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${t}</option>`).join('');
+const secChip = (s) => (s && s !== 'normal' ? `<span class="chip chip-bad">${icon('lock')}${SECRECY[s]}</span>` : '');
+const FN = `${SUPABASE_URL}/functions/v1/saraban-files`;
+const MAX_FILE = 100 * 1048576;
+const PART = 8 * 1048576;   // ส่งเข้า Drive ทีละ 8 MB (ทวีคูณของ 256 KB)
+const ACCEPT = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.bmp,.heic,.heif';
+const EXT_MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif' };
+const mimeOf = (f) => f.type || EXT_MIME[(f.name.split('.').pop() || '').toLowerCase()] || '';
+const viewable = (mime) => mime === 'application/pdf' || /^image\/(jpeg|png|gif|webp|bmp)$/.test(mime);
+const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+// ตรวจไฟล์ก่อนส่ง · คืนข้อความผิดพลาดหรือ ''
+function checkFiles(files) {
+  for (const f of files) {
+    if (f.size > MAX_FILE) return `${f.name} ใหญ่เกิน 100 MB`;
+    if (!/^(application\/pdf|image\/(jpeg|png|gif|webp|bmp|heic|heif)$|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)/.test(mimeOf(f)))
+      return `${f.name}: แนบได้เฉพาะ PDF รูปภาพ หรือ Word`;
+  }
+  return '';
+}
+async function authHdr() {
+  const { data } = await sb.auth.getSession();
+  return { Authorization: `Bearer ${data.session?.access_token ?? ''}`, apikey: SUPABASE_KEY };
+}
+async function callFn(body) {
+  const r = await fetch(FN, { method: 'POST', headers: { ...(await authHdr()), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `ระบบไฟล์ตอบ ${r.status}`);
+  return d;
+}
+// อัปโหลด 1 ไฟล์: ขอช่องจาก Edge Function → ส่งตรงเข้า Drive ทีละส่วน → แจ้ง finish ให้บันทึก
+async function uploadFile(numberId, f, onProg) {
+  const type = mimeOf(f);
+  const s = await callFn({ action: 'start', number_id: numberId, name: f.name, type, size: f.size });
+  let start = 0, done = null;
+  while (start < f.size) {
+    const end = Math.min(start + PART, f.size);
+    let res;
+    for (let tries = 0; ; tries++) {
+      try { res = await fetch(s.url, { method: 'PUT', headers: { 'Content-Range': `bytes ${start}-${end - 1}/${f.size}` }, body: f.slice(start, end) }); break; }
+      catch (e) { if (tries >= 2) throw new Error('ส่งไฟล์ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่'); }
+    }
+    if (res.status === 308) {   // Drive บอกว่ารับถึงไบต์ไหนใน Range (อาจรับไม่ครบส่วน)
+      const got = /bytes=0-(\d+)/.exec(res.headers.get('Range') || '');
+      start = got ? +got[1] + 1 : end; onProg?.(start / f.size); continue;
+    }
+    if (res.ok) { done = await res.json(); onProg?.(1); break; }
+    throw new Error(`Drive ตอบ ${res.status}`);
+  }
+  return callFn({ action: 'finish', number_id: numberId, drive_id: done.id });
+}
+// อัปโหลดหลายไฟล์ แสดงความคืบหน้าใน el · คืนจำนวนที่สำเร็จ
+async function uploadMany(numberId, files, el) {
+  let ok = 0;
+  for (const f of [...files]) {
+    const line = document.createElement('div');
+    line.className = 'up-line';
+    line.innerHTML = `<span>${esc(f.name)} <small class="muted">${mb(f.size)}</small></span><progress max="1" value="0"></progress>`;
+    el.appendChild(line);
+    try {
+      await uploadFile(numberId, f, (p) => { $('progress', line).value = p; });
+      line.insertAdjacentHTML('beforeend', '<small class="ok">✓ แนบแล้ว</small>'); ok++;
+    } catch (e) {
+      line.insertAdjacentHTML('beforeend', `<small class="bad">✗ ${esc(e.message)}</small>`);
+    }
+  }
+  return ok;
+}
+// ดึงไฟล์ผ่าน Edge Function ทีละ 8 MB → Blob
+async function fetchFile(file, onProg) {
+  const parts = [];
+  let from = 0, total = Number(file.size) || 0;
+  for (;;) {
+    const r = await fetch(`${FN}?file=${file.id}&from=${from}`, { headers: await authHdr() });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `เปิดไฟล์ไม่สำเร็จ (${r.status})`);
+    total = +r.headers.get('x-total') || total;
+    const buf = await r.arrayBuffer();
+    parts.push(buf); from += buf.byteLength;
+    if (total) onProg?.(from / total);
+    if (!total || !buf.byteLength || from >= total) break;
+  }
+  // ชนิดที่ไม่อยู่ในรายการเปิดได้ ให้เป็น octet-stream กันเบราว์เซอร์รันเนื้อหาในไฟล์
+  return new Blob(parts, { type: viewable(file.mime) ? file.mime : 'application/octet-stream' });
+}
+// เปิดไฟล์: PDF/รูปแสดงในแอป · Word (และชนิดอื่น) ดาวน์โหลด
+async function openFile(file) {
+  const busy = document.createElement('div');
+  busy.className = 'modal-wrap';
+  busy.innerHTML = `<div class="modal"><h3>กำลังเปิด ${esc(file.name)}</h3><progress class="dl" max="1" value="0"></progress><p class="muted">${mb(file.size)}</p></div>`;
+  document.body.appendChild(busy);
+  let blob;
+  try { blob = await fetchFile(file, (p) => { $('progress', busy).value = p; }); }
+  catch (e) { busy.remove(); return toast(e.message, true); }
+  busy.remove();
+  const url = URL.createObjectURL(blob);
+  if (!viewable(file.mime)) {
+    const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60e3);
+    return toast('ดาวน์โหลดแล้ว');
+  }
+  const v = document.createElement('div');
+  v.className = 'viewer';
+  v.innerHTML = `<div class="viewer-bar"><b title="${esc(file.name)}">${esc(file.name)}</b>
+      <a class="btn btn-sm" href="${url}" target="_blank" rel="noopener">เปิดแท็บใหม่</a>
+      <a class="btn btn-sm" href="${url}" download="${esc(file.name)}">ดาวน์โหลด</a>
+      <button type="button" class="btn btn-sm btn-primary" data-x>ปิด</button></div>
+    <div class="viewer-body">${file.mime === 'application/pdf'
+      ? `<iframe src="${url}" title="${esc(file.name)}"></iframe>` : `<img src="${url}" alt="${esc(file.name)}">`}</div>`;
+  document.body.appendChild(v);
+  const close = () => { v.remove(); URL.revokeObjectURL(url); document.removeEventListener('keydown', esc_); };
+  const esc_ = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', esc_);
+  $('[data-x]', v).onclick = close;
+}
+// แผงแสดงผลที่มีแค่ปุ่มปิด · คืน { el, close }
+function panel(title, html, onClose) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal modal-wide" role="dialog" aria-modal="true"><h3>${title}</h3><div class="modal-body">${html}</div>
+    <div class="modal-actions"><button type="button" class="btn btn-ghost" data-x>ปิด</button></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); onClose?.(); };
+  $('[data-x]', wrap).onclick = close;
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  return { el: wrap, close };
+}
+// แผงไฟล์ของเลขหนึ่ง: เปิด · แนบเพิ่ม · ลบ · ตั้งชั้นความลับ
+async function filesDialog(id, reload) {
+  let changed = false;
+  const p = panel('ไฟล์แนบ', '<div class="muted">กำลังโหลด…</div>', () => { if (changed) reload?.(); });
+  const body = $('.modal-body', p.el);
+  const draw = async () => {
+    const [r, files] = await Promise.all([
+      run(sb.from('sb_numbers').select('*').eq('id', id).single()),
+      run(sb.from('sb_files').select('*, profiles:uploaded_by(full_name)').eq('number_id', id).order('at')),
+    ]);
+    $('h3', p.el).innerHTML = `ไฟล์แนบ · ${esc(dig(r.full_no))} ${secChip(r.secrecy)}`;
+    const canAttach = (r.issued_by === S.user.id || isClerk()) && ['used', 'reserved'].includes(r.status);
+    const locked = r.files > files.length;
+    body.innerHTML = `<div class="muted">${esc(regName(r.register_id))} · ${esc(r.subject)}</div>
+      ${files.length ? `<ul class="file-list">${files.map((f) => `<li>
+          <div class="fl-name">${icon('clip')}<span><b>${esc(f.name)}</b><small class="muted">${mb(f.size)} · ${esc(f.profiles?.full_name ?? '')} · ${thDate(f.at.slice(0, 10))}</small></span></div>
+          <div class="acts"><button type="button" class="btn btn-sm" data-open="${f.id}">${viewable(f.mime) ? 'เปิด' : 'ดาวน์โหลด'}</button>
+          ${f.uploaded_by === S.user.id || isClerk() ? `<button type="button" class="btn btn-sm btn-danger" data-del="${f.id}">ลบ</button>` : ''}</div></li>`).join('')}</ul>`
+        : locked ? '' : '<div class="empty">ยังไม่มีไฟล์</div>'}
+      ${locked ? `<div class="locked">${icon('lock')}หนังสือ${SECRECY[r.secrecy]} มีไฟล์ ${dig(r.files)} ไฟล์ · คุณไม่มีสิทธิ์เปิด</div>` : ''}
+      ${canAttach ? `<div class="stack attach"><label class="field">แนบไฟล์เพิ่ม (PDF รูป Word ไม่เกิน 100 MB ต่อไฟล์)<input type="file" multiple accept="${ACCEPT}" id="af"></label>
+        <div><button type="button" class="btn btn-primary" id="ab">${icon('clip')}แนบไฟล์</button></div><div id="ap" class="stack"></div></div>` : ''}
+      ${canSetAccess() ? `<div><button type="button" class="btn" id="acc">${icon('lock')}ชั้นความลับและผู้มีสิทธิ์</button></div>` : ''}`;
+    body.onclick = async (e) => {
+      const o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
+      if (o) return openFile(files.find((f) => f.id === +o.dataset.open));
+      if (d) {
+        const f = files.find((x) => x.id === +d.dataset.del);
+        if (!(await modal('ลบไฟล์', `<p>ลบ <b>${esc(f.name)}</b> ? ไฟล์จะถูกย้ายไปถังขยะของ Drive โรงเรียน</p>`, { okText: 'ลบ' }))) return;
+        try { await callFn({ action: 'delete', file_id: f.id }); toast('ลบไฟล์แล้ว'); changed = true; draw(); }
+        catch (err) { toast(err.message, true); }
+      }
+    };
+    if ($('#ab', body)) $('#ab', body).onclick = async () => {
+      const files = $('#af', body).files;
+      if (!files.length) return toast('ยังไม่ได้เลือกไฟล์', true);
+      const bad = checkFiles(files); if (bad) return toast(bad, true);
+      $('#ab', body).disabled = true;
+      const ok = await uploadMany(id, files, $('#ap', body));
+      if (ok) { changed = true; toast(`แนบแล้ว ${ok} ไฟล์`); }
+      if (ok === files.length) draw(); else $('#ab', body).disabled = false;
+    };
+    if ($('#acc', body)) $('#acc', body).onclick = async () => { if (await accessDialog(r)) { changed = true; draw(); } };
+  };
+  draw().catch(() => p.close());
+}
+// ตั้งชั้นความลับ + ติ๊กชื่อคนที่มีชื่อในหนังสือ (ธุรการ ผอ. ผู้ดูแล)
+async function accessDialog(r) {
+  const [staff, people] = await Promise.all([
+    run(sb.from('profiles').select('id, full_name').in('role', ['teacher', 'admin']).order('full_name')),
+    run(sb.from('sb_number_people').select('user_id').eq('number_id', r.id)),
+  ]);
+  const on = new Set(people.map((x) => x.user_id));
+  const f = await modal(`ชั้นความลับ · ${dig(r.full_no)}`, `
+    <label>ชั้นความลับ<select name="secrecy">${secOptions(r.secrecy)}</select></label>
+    <div class="muted">คนที่มีชื่อในหนังสือ (เปิดไฟล์หนังสือลับได้ตามที่ตั้งไว้ในหน้าตั้งค่า)</div>
+    <div class="people">${staff.map((p) => `<label class="chk-line"><input type="checkbox" name="p_${p.id}" ${on.has(p.id) ? 'checked' : ''}> ${esc(p.full_name)}</label>`).join('')}</div>`);
+  if (!f) return false;
+  const ids = Object.keys(f).filter((k) => k.startsWith('p_')).map((k) => k.slice(2));
+  await run(sb.rpc('sb_set_access', { p_id: r.id, p_secrecy: f.secrecy, p_people: ids }));
+  toast('บันทึกแล้ว');
+  return true;
+}
 
 // แจ้งเตือนแบบ WL Admin
 function toast(msg, err = false) {
@@ -113,7 +309,7 @@ async function signOut() { await sb.auth.signOut(); location.reload(); }
 const loginCover = () => `<div class="login-cover">
     <a class="login-back" href="../" title="กลับหน้าทางเข้า Wangluek (Y.N.) Connected">← กลับหน้าทางเข้า</a>
     <div class="plate"><img class="logo" src="img/logo-192.png" alt=""><div><b>WL Saraban</b><span>สารบรรณหนังสือ บ้านวังลึก (ย.น.)</span></div></div>
-    <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
+    <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>แนบไฟล์ลง Drive โรงเรียน · ชั้นความลับ</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
     <small style="opacity:.75">ใช้บัญชีเดียวกับ WL Admin</small>
     <small style="opacity:.6">เวอร์ชัน ${VERSION}</small></div>`;
 function renderLogin() {
@@ -204,6 +400,8 @@ function pageIssue() {
     <form id="f" class="stack">${field('ทะเบียน', `<select name="reg">${regOptions()}</select>`)}
       ${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
       <div id="extra" class="stack"></div>
+      ${field('ชั้นความลับ', `<select name="secrecy">${secOptions()}</select>`)}
+      ${field('แนบไฟล์ (ไม่บังคับ · PDF รูป Word ไม่เกิน 100 MB ต่อไฟล์)', `<input type="file" name="files" multiple accept="${ACCEPT}">`)}
       <button class="btn btn-primary" type="submit" style="justify-content:center" id="go">ออกเลข</button></form>
     <div id="out"></div></div>
     <div class="card"><h2 class="card-title">${icon('mine')}เลขล่าสุดในทะเบียนนี้</h2><div id="recent"></div></div></div>`;
@@ -221,20 +419,29 @@ function pageIssue() {
     mode = b.dataset.m; $('#mt').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); extra();
   };
   f.reg.onchange = () => recent(+f.reg.value);
+  bindActions($('#recent'), () => recent(+f.reg.value));
   f.onsubmit = async (e) => {
     e.preventDefault();
+    const files = [...f.files.files];
+    const bad = checkFiles(files); if (bad) return toast(bad, true);   // ตรวจก่อนออกเลข จะได้ไม่เสียเลข
     const btn = $('#go'); btn.disabled = true;
     try {
-      const reg = +f.reg.value;
+      const reg = +f.reg.value, sec = f.secrecy.value;
       const row = mode === 'spare'
-        ? await run(sb.rpc('sb_use_spare', { p_register: reg, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value }))
-        : await run(sb.rpc('sb_issue', { p_register: reg, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null }));
-      $('#out').innerHTML = `<div class="result"><div class="muted">${esc(regName(row.register_id))} ${row.is_test ? testChip : ''}</div>
+        ? await run(sb.rpc('sb_use_spare', { p_register: reg, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value, p_secrecy: sec }))
+        : await run(sb.rpc('sb_issue', { p_register: reg, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null, p_secrecy: sec }));
+      $('#out').innerHTML = `<div class="result"><div class="muted">${esc(regName(row.register_id))} ${row.is_test ? testChip : ''} ${secChip(row.secrecy)}</div>
         <div class="no">${esc(dig(row.full_no))}</div><div class="muted">${esc(row.subject)}</div>
-        <button type="button" class="btn btn-sm" id="cp">${icon('copy')}คัดลอกเลข</button></div>`;
+        <button type="button" class="btn btn-sm" id="cp">${icon('copy')}คัดลอกเลข</button><div id="up" class="stack up-box"></div></div>`;
       $('#cp').onclick = () => navigator.clipboard.writeText(dig(row.full_no)).then(() => toast('คัดลอกแล้ว'));
       f.subject.value = ''; if (f.party) f.party.value = ''; if (f.reason) f.reason.value = '';
+      f.files.value = ''; f.secrecy.value = 'normal';
       recent(reg);
+      if (files.length) {
+        const ok = await uploadMany(row.id, files, $('#up'));
+        if (ok < files.length) $('#up').insertAdjacentHTML('beforeend', '<p class="muted">ออกเลขแล้ว · แนบไฟล์ที่ไม่สำเร็จใหม่ได้ที่ปุ่มไฟล์ในตาราง</p>');
+        recent(reg);
+      }
     } finally { btn.disabled = false; }
   };
   extra(); recent(+f.reg.value);
@@ -248,16 +455,24 @@ async function recent(regId) {
 
 // ---------- ตารางเลข ----------
 function table(rows, { who = false, actions = null } = {}) {
-  return `<div class="tbl-wrap"><table class="tbl tbl-card"><thead><tr><th>เลขที่</th><th>เรื่อง</th><th>ถึง/จาก</th><th>วันที่</th><th>สถานะ</th>${who ? '<th>ผู้ออก</th>' : ''}${actions ? '<th></th>' : ''}</tr></thead><tbody>
+  return `<div class="tbl-wrap"><table class="tbl tbl-card"><thead><tr><th>เลขที่</th><th>เรื่อง</th><th>ถึง/จาก</th><th>วันที่</th><th>สถานะ</th><th>ไฟล์</th>${who ? '<th>ผู้ออก</th>' : ''}${actions ? '<th></th>' : ''}</tr></thead><tbody>
     ${rows.map((r) => `<tr><td class="no tc-ttl">${esc(dig(r.full_no))}${r.is_test ? ` ${testChip}` : ''}</td>
-      <td data-l="เรื่อง">${esc(r.subject)}${r.reason ? `<div class="sub">ย้อนหลัง: ${esc(r.reason)}</div>` : ''}${r.cancel_reason ? `<div class="sub">ยกเลิก: ${esc(r.cancel_reason)}</div>` : ''}</td>
+      <td data-l="เรื่อง">${secChip(r.secrecy)} ${esc(r.subject)}${r.reason ? `<div class="sub">ย้อนหลัง: ${esc(r.reason)}</div>` : ''}${r.cancel_reason ? `<div class="sub">ยกเลิก: ${esc(r.cancel_reason)}</div>` : ''}</td>
       <td data-l="ถึง/จาก">${esc(r.party)}</td>
       <td data-l="วันที่">${r.spare_for && r.status.startsWith('spare') ? 'สำรองของ ' + thDate(r.spare_for) : thDate(r.doc_date)}</td>
       <td data-l="สถานะ">${badge(r.status)}</td>
+      <td data-l="ไฟล์">${fileBtn(r)}</td>
       ${who ? `<td data-l="ผู้ออก">${esc(r.profiles?.full_name ?? '')}</td>` : ''}
       ${actions ? `<td class="tc-act">${actions(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
-// ปุ่มในตาราง: แก้ / ยกเลิก / ปิดเลขสำรอง
+// ปุ่มไฟล์: มีไฟล์ → แสดงจำนวน · ยังไม่มีแต่แนบได้ → "แนบ"
+function fileBtn(r) {
+  const canAttach = (r.issued_by === S.user.id || isClerk()) && ['used', 'reserved'].includes(r.status);
+  if (!r.files && !canAttach) return '';
+  const lock = r.files && r.secrecy && r.secrecy !== 'normal';
+  return `<button type="button" class="btn btn-sm" data-a="files" data-id="${r.id}" title="ไฟล์แนบ">${icon(lock ? 'lock' : 'clip')}${r.files ? dig(r.files) : 'แนบ'}</button>`;
+}
+// ปุ่มในตาราง: ไฟล์ / แก้ / ยกเลิก / ปิดเลขสำรอง
 function bindActions(el, reload) {
   el.onclick = async (e) => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
@@ -270,6 +485,8 @@ function bindActions(el, reload) {
       await run(sb.rpc('sb_void_spare', { p_id: id })); toast('ปิดเลขสำรองแล้ว');
     } else if (a === 'fill') {
       return fillForm(id, reload);
+    } else if (a === 'files') {
+      return filesDialog(id, reload);
     }
     reload();
   };
@@ -330,10 +547,10 @@ async function pageBook() {
 const clerkActions = (r) => (r.status === 'spare' ? `<button type="button" class="btn btn-sm" data-a="void" data-id="${r.id}">ปิดไม่ใช้</button>` : ownActions(r));
 
 function exportXlsx(name, year, rows) {
-  const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
-    .concat(rows.map((r) => [dig(r.full_no), r.subject, r.party, thDate(r.doc_date), STATUS[r.status], r.profiles?.full_name ?? '', r.reason, r.cancel_reason]));
+  const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ชั้นความลับ', 'ไฟล์', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
+    .concat(rows.map((r) => [dig(r.full_no), r.subject, r.party, thDate(r.doc_date), STATUS[r.status], SECRECY[r.secrecy] ?? '', r.files || '', r.profiles?.full_name ?? '', r.reason, r.cancel_reason]));
   const ws = XLSX.utils.aoa_to_sheet(data);
-  ws['!cols'] = [18, 40, 24, 14, 12, 22, 24, 24].map((w) => ({ wch: w }));
+  ws['!cols'] = [18, 40, 24, 14, 12, 12, 6, 22, 24, 24].map((w) => ({ wch: w }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'ทะเบียน');
   XLSX.writeFile(wb, `ทะเบียน${name} ${year}${isTest() ? ' (ทดสอบ)' : ''}.xlsx`);
@@ -363,6 +580,8 @@ async function pageSettings() {
   const m = $('#main'), st = S.settings;
   const staff = await run(sb.from('profiles').select('id, full_name, role').in('role', ['teacher', 'admin']).order('full_name'));
   const roles = await run(sb.from('sb_roles').select('*'));
+  const rules = await run(sb.from('sb_secrecy_rules').select('*'));
+  const RULE_COLS = [['everyone', 'ครูทุกคน'], ['issuer', 'ผู้ออกเลข'], ['clerk', 'ธุรการ'], ['director', 'ผอ.'], ['admin', 'ผู้ดูแล'], ['named', 'คนที่มีชื่อ']];
   const has = (u, r) => roles.some((x) => x.user_id === u && x.role === r);
   m.innerHTML = `${head('ตั้งค่า', 'ข้อมูลสถานศึกษา ทะเบียน รูปแบบเลข บทบาท และโหมดการใช้งาน')}
     <div class="card"><h2 class="card-title">${icon('school')}ข้อมูลสถานศึกษา</h2><form id="sf" class="stack">
@@ -383,6 +602,12 @@ async function pageSettings() {
     <div class="card"><h2 class="card-title">${icon('students')}บทบาทบุคลากร</h2><p class="muted">ครูทุกคนออกเลขได้อยู่แล้ว · ผู้ดูแลของ WL Admin เป็นผู้ดูแลระบบนี้ด้วย</p>
       <div class="tbl-wrap"><table class="tbl" id="pt"><thead><tr><th>ชื่อ</th><th>ธุรการ</th><th>ผอ./รักษาการ</th><th>ผู้ดูแล</th></tr></thead><tbody>
       ${staff.map((p) => `<tr data-u="${p.id}"><td>${esc(p.full_name)}</td>${['clerk', 'director', 'admin'].map((r) => `<td><input type="checkbox" data-r="${r}" ${has(p.id, r) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+      </tbody></table></div></div>
+    <div class="card"><h2 class="card-title">${icon('lock')}สิทธิ์เปิดไฟล์ตามชั้นความลับ</h2>
+      <p class="muted">ทุกคนเห็นเลขและเรื่องของหนังสือลับ แต่เปิดไฟล์ได้เฉพาะคนที่ติ๊กไว้ · "คนที่มีชื่อ" ธุรการติ๊กชื่อได้ที่ปุ่มไฟล์ของแต่ละเลข</p>
+      <div class="tbl-wrap"><table class="tbl" id="sr"><thead><tr><th>ชั้นความลับ</th>${RULE_COLS.map(([, t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>
+      ${Object.entries(SECRECY).map(([k, t]) => { const r = rules.find((x) => x.secrecy === k) || {};
+        return `<tr data-s="${k}"><td>${t}</td>${RULE_COLS.map(([c]) => `<td><input type="checkbox" data-c="${c}" ${r[c] ? 'checked' : ''}></td>`).join('')}</tr>`; }).join('')}
       </tbody></table></div></div>
     <div class="card"><h2 class="card-title">${icon('lock')}โหมดการใช้งาน</h2>
       <p>ตอนนี้: <b>${isTest() ? 'ทดสอบ' : 'ใช้จริง'}</b>${st.live_since ? ` (เริ่มใช้จริง ${thDate(st.live_since.slice(0, 10))})` : ''}</p>
@@ -412,6 +637,11 @@ async function pageSettings() {
     const c = e.target, u = c.closest('tr').dataset.u, role = c.dataset.r;
     if (c.checked) await run(sb.from('sb_roles').insert({ user_id: u, role }));
     else await run(sb.from('sb_roles').delete().eq('user_id', u).eq('role', role));
+    toast('บันทึกแล้ว');
+  };
+  $('#sr').onchange = async (e) => {
+    const c = e.target;
+    await run(sb.from('sb_secrecy_rules').update({ [c.dataset.c]: c.checked }).eq('secrecy', c.closest('tr').dataset.s));
     toast('บันทึกแล้ว');
   };
   const setMode = async (mode, msg) => {
