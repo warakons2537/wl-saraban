@@ -1,4 +1,4 @@
-// WL Saraban · ส่วนที่ 1 ออกเลข + 1.1 แนบไฟล์/ชั้นความลับ
+// WL Saraban · ส่วนที่ 1 ออกเลข + 1.1 แนบไฟล์/ชั้นความลับ + 2 รับหนังสือ/ส่งถึงครู
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { icon } from './icons.js';
 import { mountNav, labelHtml } from './navbar.js';
@@ -7,7 +7,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue' };
-const VERSION = '2569.12.6-2';
+const VERSION = '2569.12.7-1';
 // แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
 const SIBLINGS = [
   { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
@@ -309,7 +309,7 @@ async function signOut() { await sb.auth.signOut(); location.reload(); }
 const loginCover = () => `<div class="login-cover">
     <a class="login-back" href="../" title="กลับหน้าทางเข้า Wangluek (Y.N.) Connected">← กลับหน้าทางเข้า</a>
     <div class="plate"><img class="logo" src="img/logo-192.png" alt=""><div><b>WL Saraban</b><span>สารบรรณหนังสือ บ้านวังลึก (ย.น.)</span></div></div>
-    <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>แนบไฟล์ลง Drive โรงเรียน · ชั้นความลับ</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
+    <ul><li>ออกเลข จองเลข เลขสำรองย้อนหลัง</li><li>ทะเบียนรับ ส่ง คำสั่ง บันทึกข้อความ ประกาศ เกียรติบัตร</li><li>แนบไฟล์ลง Drive โรงเรียน · ชั้นความลับ</li><li>ลงรับหนังสือ ผอ. เกษียณ ส่งถึงครู กดรับทราบ</li><li>ส่งออกทะเบียนเป็น Excel</li></ul>
     <small style="opacity:.75">ใช้บัญชีเดียวกับ WL Admin</small>
     <small style="opacity:.6">เวอร์ชัน ${VERSION}</small></div>`;
 function renderLogin() {
@@ -331,21 +331,24 @@ function renderLogin() {
 // ---------- โครงหน้า ----------
 // โครงหน้าแบบ WL Admin: แถบซ้าย (คอม) · แถบล่าง + "เพิ่มเติม" (มือถือ) · แถบบน
 const PAGES = [
+  { id: 'inbox', icon: 'inbox', t: 'หนังสือ\u200bถึงฉัน' },
   { id: 'issue', icon: 'issue', t: 'ออกเลข' },
   { id: 'mine', icon: 'mine', t: 'เลขของฉัน' },
   { id: 'book', icon: 'book', t: 'ทะเบียน' },
+  { id: 'receive', icon: 'receive', t: 'หนังสือรับ', need: () => isClerk() || isDirector() },
   { id: 'manage', icon: 'manage', t: 'จัดการ', need: isClerk },
   { id: 'settings', icon: 'setup', t: 'ตั้งค่า', need: isAdmin },
 ];
-const VIEWS = { issue: pageIssue, mine: pageMine, book: pageBook, manage: pageManage, settings: pageSettings };
+const VIEWS = { inbox: pageInbox, receive: pageReceive, issue: pageIssue, mine: pageMine, book: pageBook, manage: pageManage, settings: pageSettings };
 let navCtl = null;
 const allowed = () => PAGES.filter((p) => !p.need || p.need());
 function render() {
   const pages = allowed();
   const labels = Object.fromEntries(pages.map((p) => [p.id, p.t]));
+  const plain = (t) => t.replace(/\u200b/g, '');
   const item = (p) => `<a href="#${p.id}" data-v="${p.id}">${icon(p.icon)}<span>${labelHtml(p.t)}</span></a>`;
   const name = S.profile.full_name || S.user.email || '';
-  const roleText = isAdmin() ? 'ผู้ดูแลระบบ' : isClerk() ? 'ธุรการ' : 'ครู';
+  const roleText = isAdmin() ? 'ผู้ดูแลระบบ' : isClerk() ? 'ธุรการ' : isDirector() ? 'ผอ.' : 'ครู';
   app.innerHTML = `
     <div class="shell">
       <aside class="side no-print">
@@ -375,6 +378,27 @@ function render() {
   $('#out').onclick = signOut;
   navCtl = mountNav($('#bnav-root'), { labels, ok: pages.map((p) => p.id), version: VERSION, ext: SIBLINGS });
   go();
+  refreshCounts(true);
+}
+// จุดแดงบนเมนู: หนังสือรอรับทราบ (ทุกคน) · รอ ผอ. เกษียณ + ลงรับแล้วยังไม่ส่ง (ธุรการ/ผอ.)
+let countTimer = null;
+async function refreshCounts(first = false) {
+  clearTimeout(countTimer);
+  countTimer = setTimeout(refreshCounts, 120e3);
+  const { data: c } = await sb.rpc('sb_counts');
+  if (!c) return;
+  const set = (v, n) => {
+    navCtl?.setBadge(v, n);
+    const a = app.querySelector(`.nav a[data-v="${v}"]`); if (!a) return;
+    a.querySelector('.nbadge')?.remove();
+    if (n > 0) a.insertAdjacentHTML('beforeend', `<span class="nbadge">${n > 99 ? '99+' : n}</span>`);
+  };
+  set('inbox', c.inbox);
+  set('receive', (isDirector() || isAdmin() ? c.director : 0) + (isClerk() ? c.unsent : 0));
+  if (first && c.inbox) {
+    toast(c.urgent ? `มีหนังสือด่วนรอรับทราบ ${c.urgent} ฉบับ (ทั้งหมด ${c.inbox})` : `มีหนังสือรอรับทราบ ${c.inbox} ฉบับ`, !!c.urgent);
+    if (!location.hash) location.hash = 'inbox';
+  }
 }
 // เปลี่ยนหน้าตาม #hash
 function go() {
@@ -383,11 +407,11 @@ function go() {
   S.page = ids.includes(h) ? h : 'issue';
   app.querySelectorAll('.nav a[data-v]').forEach((a) => a.classList.toggle('on', a.dataset.v === S.page));
   navCtl?.setView(S.page); navCtl?.close();
-  const t = $('#tb-title'); if (t) t.textContent = PAGES.find((p) => p.id === S.page).t;
+  const t = $('#tb-title'); if (t) t.textContent = PAGES.find((p) => p.id === S.page).t.replace(/\u200b/g, '');
   VIEWS[S.page]();
 }
 window.addEventListener('hashchange', () => { if ($('#main')) go(); });
-const regOptions = (sel) => S.registers.filter((r) => r.active)
+const regOptions = (sel, issue = false) => S.registers.filter((r) => r.active && !(issue && r.incoming))
   .map((r) => `<option value="${r.id}" ${r.id === sel ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
 
 // ---------- หน้าออกเลข ----------
@@ -397,7 +421,7 @@ function pageIssue() {
   m.innerHTML = `${head('ออกเลข', 'ออกเลข จองเลข หรือขอเลขสำรองย้อนหลัง')}
     <div class="split"><div class="card">
     <div class="tabs" id="mt"><button type="button" data-m="used" class="on">ออกเลข</button><button type="button" data-m="reserved">จองเลข</button><button type="button" data-m="spare">เลขสำรองย้อนหลัง</button></div>
-    <form id="f" class="stack">${field('ทะเบียน', `<select name="reg">${regOptions()}</select>`)}
+    <form id="f" class="stack">${field('ทะเบียน', `<select name="reg">${regOptions(undefined, true)}</select>`)}
       ${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
       <div id="extra" class="stack"></div>
       ${field('ชั้นความลับ', `<select name="secrecy">${secOptions()}</select>`)}
@@ -556,6 +580,242 @@ function exportXlsx(name, year, rows) {
   XLSX.writeFile(wb, `ทะเบียน${name} ${year}${isTest() ? ' (ทดสอบ)' : ''}.xlsx`);
 }
 
+// ---------- ส่วนที่ 2 หนังสือรับ · ส่งถึงครู · รับทราบ ----------
+const URGENCY = { normal: 'ปกติ', urgent: 'ด่วน', very_urgent: 'ด่วนมาก', most_urgent: 'ด่วนที่สุด' };
+const urgOptions = (sel = 'normal') => Object.entries(URGENCY)
+  .map(([k, t]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${t}</option>`).join('');
+const urgChip = (u) => (u && u !== 'normal' ? `<span class="chip chip-bad">${URGENCY[u]}</span>` : '');
+const dueChip = (d, done = false) => (!d ? '' : !done && d < today()
+  ? `<span class="chip chip-bad">เลยกำหนด ${thDate(d)}</span>` : `<span class="chip chip-warn">กำหนด ${thDate(d)}</span>`);
+const one = (x) => (Array.isArray(x) ? x[0] : x) ?? null;   // ความสัมพันธ์ 1 ต่อ 1 อาจมาเป็นอาร์เรย์
+const incomingRegs = () => S.registers.filter((r) => r.active && r.incoming);
+const thTime = (t) => (t ? `${thDate(new Date(new Date(t).getTime() + 7 * 3600e3).toISOString().slice(0, 10))} ${dig(new Date(t).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' }))}` : '');
+let staffCache = null;
+const staffList = async () => (staffCache ??= await run(sb.from('profiles').select('id, full_name').in('role', ['teacher', 'admin']).order('full_name')));
+
+// รายละเอียดหนังสือรับแบบการ์ด (ใช้ทั้งสองหน้า)
+function inCard(n, b, { top = '', foot = '', done = false } = {}) {
+  return `<div class="rem-card in-card ${b?.urgency && b.urgency !== 'normal' && !done ? 'is-urgent' : ''}">
+    <div class="in-top">${top}<b class="no">${esc(dig(n.full_no))}</b>${n.is_test ? testChip : ''}${urgChip(b?.urgency)}${secChip(n.secrecy)}${dueChip(b?.due_date, done)}${n.status === 'cancelled' ? badge('cancelled') : ''}</div>
+    <h3>${esc(n.subject)}</h3>
+    <dl>${n.party ? `<dt>จาก</dt><dd>${esc(n.party)}</dd>` : ''}
+      ${b?.ref_no ? `<dt>ที่</dt><dd>${esc(dig(b.ref_no))}</dd>` : ''}
+      ${n.doc_date ? `<dt>ลงวันที่</dt><dd>${thDate(n.doc_date)}</dd>` : ''}
+      ${b?.clerk_note ? `<dt>ธุรการเสนอ</dt><dd>${esc(b.clerk_note)}</dd>` : ''}</dl>
+    ${b?.order_text ? `<div class="order"><small>เกษียณ ${esc(b.boss?.full_name ?? 'ผอ.')} ${b.ordered_at ? '· ' + thTime(b.ordered_at) : ''}</small>${esc(b.order_text)}</div>` : ''}
+    ${foot ? `<div class="acts in-foot">${foot}</div>` : ''}</div>`;
+}
+
+// ---------- หนังสือถึงฉัน (ทุกคน) ----------
+async function pageInbox() {
+  const m = $('#main');
+  let tab = 'wait', rows = [];
+  m.innerHTML = `${head('หนังสือถึงฉัน', 'หนังสือที่ธุรการหรือ ผอ. ส่งถึงคุณ · เปิดไฟล์อ่านแล้วกดรับทราบ')}
+    <div class="tabs" id="it"><button type="button" data-t="wait" class="on">รอรับทราบ</button><button type="button" data-t="done">รับทราบแล้ว</button></div>
+    <div id="l" class="stack"><div class="muted">กำลังโหลด…</div></div>`;
+  const show = () => {
+    const list = rows.filter((r) => (tab === 'wait' ? !r.ack_at && r.n.status === 'used' : r.ack_at || r.n.status !== 'used'));
+    $('#l').innerHTML = list.length ? list.map((r) => inCard(r.n, r.b, {
+      done: !!r.ack_at,
+      top: r.read_at ? '' : '<span class="chip chip-info">ใหม่</span>',
+      foot: `<small class="muted grow">ส่งโดย ${esc(r.by?.full_name ?? '')} · ${thTime(r.sent_at)}${r.ack_at ? ` · รับทราบ ${thTime(r.ack_at)}` : ''}</small>
+        ${fileBtn(r.n)}
+        ${!r.ack_at && r.n.status === 'used' ? `<button type="button" class="btn btn-sm btn-primary" data-a="ack" data-id="${r.n.id}">รับทราบ</button>` : ''}`,
+    })).join('') : `<div class="empty">${tab === 'wait' ? 'ไม่มีหนังสือรอรับทราบ' : 'ยังไม่มีรายการ'}</div>`;
+  };
+  const load = async () => {
+    const data = await run(sb.from('sb_recipients')
+      .select('*, by:sent_by(full_name), n:sb_numbers(*, b:sb_inbox(*, boss:ordered_by(full_name)))')
+      .eq('user_id', S.user.id).order('sent_at', { ascending: false }).limit(300));
+    rows = data.map((r) => ({ ...r, n: one(r.n) })).filter((r) => r.n && r.n.is_test === isTest())
+      .map((r) => ({ ...r, b: one(r.n.b) }));
+    show();
+    // เห็นในรายการแล้ว = เปิดอ่าน
+    const unread = rows.filter((r) => !r.read_at);
+    if (unread.length) Promise.all(unread.map((r) => sb.rpc('sb_read', { p_id: r.n.id }))).then(() => unread.forEach((r) => { r.read_at = new Date().toISOString(); }));
+  };
+  $('#it').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    tab = b.dataset.t; $('#it').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); show();
+  };
+  $('#l').onclick = async (e) => {
+    const b = e.target.closest('button[data-a]'); if (!b) return;
+    const id = +b.dataset.id;
+    if (b.dataset.a === 'files') return filesDialog(id, load);
+    if (b.dataset.a === 'ack') {
+      b.disabled = true;
+      try { await run(sb.rpc('sb_ack', { p_id: id })); toast('รับทราบแล้ว'); refreshCounts(); load(); }
+      catch { b.disabled = false; }
+    }
+  };
+  load();
+}
+
+// ---------- หนังสือรับ (ธุรการ · ผอ.) ----------
+const STATE = { new: 'ลงรับแล้ว', director: 'รอ ผอ.', sent: 'ส่งแล้ว' };
+async function pageReceive() {
+  const m = $('#main');
+  const clerk = isClerk(), boss = isDirector() || isAdmin();
+  let tab = clerk ? 'new' : 'director', rows = [];
+  const regs = incomingRegs();
+  m.innerHTML = `${head('หนังสือรับ', clerk ? 'ลงรับหนังสือ เสนอ ผอ. และส่งถึงครู' : 'หนังสือที่ธุรการเสนอ · เกษียณและส่งถึงครู')}
+    ${clerk ? `<div class="card"><h2 class="card-title">${icon('receive')}ลงรับหนังสือ</h2>
+      ${regs.length ? `<form id="rf" class="stack">
+        ${regs.length > 1 ? field('ทะเบียนรับ', `<select name="reg">${regs.map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select>`) : ''}
+        ${field('เรื่อง', '<input type="text" name="subject" required>')}
+        <div class="row">${field('จาก (หน่วยงานต้นทาง)', '<input type="text" name="party" required>', 'grow')}
+          ${field('ที่ (เลขที่หนังสือต้นทาง)', '<input type="text" name="ref_no" placeholder="เช่น ศธ ๐๔๐๙๙/ว๑๒๓">', 'grow')}</div>
+        <div class="row">${field('ลงวันที่', `<input type="date" name="day" max="${today()}">`, 'grow')}
+          ${field('ความเร่งด่วน', `<select name="urgency">${urgOptions()}</select>`, 'grow')}
+          ${field('กำหนดส่ง/ดำเนินการ (ถ้ามี)', '<input type="date" name="due">', 'grow')}
+          ${field('ชั้นความลับ', `<select name="secrecy">${secOptions()}</select>`, 'grow')}</div>
+        ${field('แนบไฟล์ (PDF รูป Word ไม่เกิน 100 MB ต่อไฟล์)', `<input type="file" name="files" multiple accept="${ACCEPT}">`)}
+        <div><button class="btn btn-primary" type="submit" id="rgo">${icon('receive')}ลงรับ</button></div></form>
+        <div id="rout" class="stack"></div>`
+        : `<div class="locked">${icon('lock')}ยังไม่ได้ตั้งทะเบียนรับ · ผู้ดูแลติ๊กช่อง "รับ" ของทะเบียนที่ใช้ลงรับในหน้าตั้งค่า</div>`}</div>` : ''}
+    <div class="row">
+      <div class="tabs grow" id="st">${Object.entries(STATE).map(([k, t]) => `<button type="button" data-t="${k}" class="${k === tab ? 'on' : ''}">${t} <span class="cnt" data-c="${k}"></span></button>`).join('')}</div>
+      ${field('ค้นหา', '<input type="text" id="q">', 'grow')}</div>
+    <div id="l" class="stack"><div class="muted">กำลังโหลด…</div></div>`;
+
+  const acts = (n, b) => {
+    const a = [fileBtn(n)];
+    if (b.state !== 'sent' && clerk) a.push(`<button type="button" class="btn btn-sm" data-a="edit" data-id="${n.id}">แก้</button>`);
+    if (b.state === 'new' && clerk) a.push(`<button type="button" class="btn btn-sm" data-a="director" data-id="${n.id}">เสนอ ผอ.</button>`);
+    if (b.state !== 'sent' && clerk) a.push(`<button type="button" class="btn btn-sm btn-danger" data-a="cancel" data-id="${n.id}">ยกเลิก</button>`);
+    if (b.state === 'sent') a.push(`<button type="button" class="btn btn-sm" data-a="who" data-id="${n.id}">ผู้รับ ${dig(n.rc.filter((x) => x.ack_at).length)}/${dig(n.rc.length)}</button>`);
+    const sendText = b.state === 'sent' ? 'ส่งเพิ่ม' : boss && b.state === 'director' ? 'เกษียณ/ส่ง' : 'ส่งถึงครู';
+    a.push(`<button type="button" class="btn btn-sm ${b.state === 'sent' ? '' : 'btn-primary'}" data-a="send" data-id="${n.id}">${sendText}</button>`);
+    return a.join('');
+  };
+  const show = () => {
+    const q = $('#q').value.trim().toLowerCase();
+    const list = rows.filter((n) => n.b.state === tab && (!q || `${n.full_no} ${dig(n.full_no)} ${n.subject} ${n.party} ${n.b.ref_no}`.toLowerCase().includes(q)));
+    m.querySelectorAll('.cnt').forEach((s) => { const c = rows.filter((n) => n.b.state === s.dataset.c).length; s.textContent = c && s.dataset.c !== 'sent' ? `(${dig(c)})` : ''; });
+    $('#l').innerHTML = list.length ? list.map((n) => inCard(n, n.b, {
+      done: n.b.state === 'sent' && n.rc.length && n.rc.every((x) => x.ack_at),
+      foot: `<small class="muted grow">ลงรับ ${thTime(n.issued_at)}${n.b.sent_at ? ` · ส่ง ${thTime(n.b.sent_at)}` : ''}</small>${acts(n, n.b)}`,
+    })).join('') : '<div class="empty">ไม่มีรายการ</div>';
+  };
+  const load = async () => {
+    const data = await run(sb.from('sb_numbers')
+      .select('*, b:sb_inbox!inner(*, boss:ordered_by(full_name)), rc:sb_recipients(user_id, read_at, ack_at, u:user_id(full_name))')
+      .eq('is_test', isTest()).eq('status', 'used').order('issued_at', { ascending: false }).limit(300));
+    rows = data.map((n) => ({ ...n, b: one(n.b), rc: n.rc ?? [] })).filter((n) => n.b);
+    show();
+  };
+  const find = (id) => rows.find((n) => n.id === id);
+
+  $('#st').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    tab = b.dataset.t; $('#st').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); show();
+  };
+  $('#q').oninput = show;
+  $('#l').onclick = async (e) => {
+    const btn = e.target.closest('button[data-a]'); if (!btn) return;
+    const id = +btn.dataset.id, n = find(id), a = btn.dataset.a;
+    try {
+      if (a === 'files') return filesDialog(id, load);
+      if (a === 'cancel') {
+        const reason = await ask('ยกเลิกเลขรับ', 'เหตุผลที่ยกเลิก (เลขนี้จะไม่ถูกนำกลับมาใช้)'); if (!reason) return;
+        await run(sb.rpc('sb_cancel', { p_id: id, p_reason: reason })); toast('ยกเลิกแล้ว');
+      } else if (a === 'edit') {
+        const f = await modal(`แก้หนังสือรับ ${dig(n.full_no)}`, `
+          <label>เรื่อง<input type="text" name="subject" value="${esc(n.subject)}" required></label>
+          <label>จาก<input type="text" name="party" value="${esc(n.party)}"></label>
+          <label>ที่<input type="text" name="ref_no" value="${esc(n.b.ref_no)}"></label>
+          <label>ลงวันที่<input type="date" name="day" value="${n.doc_date ?? ''}"></label>
+          <label>ความเร่งด่วน<select name="urgency">${urgOptions(n.b.urgency)}</select></label>
+          <label>กำหนดส่ง/ดำเนินการ<input type="date" name="due" value="${n.b.due_date ?? ''}"></label>`);
+        if (!f) return;
+        await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject, p_party: f.party, p_doc_date: f.day || null }));
+        await run(sb.rpc('sb_receive_edit', { p_id: id, p_ref_no: f.ref_no, p_urgency: f.urgency, p_due: f.due || null }));
+        toast('บันทึกแล้ว');
+      } else if (a === 'director') {
+        const f = await modal(`เสนอ ผอ. · ${dig(n.full_no)}`, `<p class="muted">${esc(n.subject)}</p>
+          <label>ธุรการเสนอ (ไม่บังคับ)<textarea name="note" placeholder="เช่น เห็นควรมอบงานวิชาการดำเนินการ">${esc(n.b.clerk_note)}</textarea></label>`, { okText: 'เสนอ ผอ.' });
+        if (!f) return;
+        await run(sb.rpc('sb_to_director', { p_id: id, p_note: f.note })); toast('เสนอ ผอ. แล้ว');
+      } else if (a === 'send') {
+        if (!(await sendDialog(n, boss))) return;
+      } else if (a === 'who') {
+        return whoDialog(n, load);
+      }
+      refreshCounts(); load();
+    } catch { /* run แจ้งข้อผิดพลาดแล้ว */ }
+  };
+
+  const rf = $('#rf');
+  if (rf) rf.onsubmit = async (e) => {
+    e.preventDefault();
+    const files = [...rf.files.files];
+    const bad = checkFiles(files); if (bad) return toast(bad, true);
+    const btn = $('#rgo'); btn.disabled = true;
+    try {
+      const row = await run(sb.rpc('sb_receive', { p_subject: rf.subject.value.trim(), p_from: rf.party.value.trim(), p_ref_no: rf.ref_no.value,
+        p_doc_date: rf.day.value || null, p_urgency: rf.urgency.value, p_due: rf.due.value || null, p_secrecy: rf.secrecy.value,
+        p_register: rf.reg ? +rf.reg.value : null }));
+      $('#rout').innerHTML = `<div class="result"><div class="muted">เลขรับ ${row.is_test ? testChip : ''}</div><div class="no">${esc(dig(row.full_no))}</div>
+        <div class="muted">${esc(row.subject)}</div><div id="rup" class="stack up-box"></div></div>`;
+      rf.reset();
+      if (files.length) {
+        const ok = await uploadMany(row.id, files, $('#rup'));
+        if (ok < files.length) $('#rup').insertAdjacentHTML('beforeend', '<p class="muted">ลงรับแล้ว · แนบไฟล์ที่ไม่สำเร็จใหม่ได้ที่ปุ่มไฟล์</p>');
+      }
+      tab = 'new'; $('#st').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.t === tab));
+      refreshCounts(); load();
+    } catch { /* run แจ้งแล้ว */ } finally { btn.disabled = false; }
+  };
+  load();
+}
+// เลือกผู้รับ (+ ข้อความเกษียณเมื่อเป็น ผอ./ผู้ดูแล) · คืน true ถ้าส่งแล้ว
+async function sendDialog(n, boss) {
+  const staff = await staffList();
+  const sent = new Set(n.rc.map((x) => x.user_id));
+  const left = staff.filter((p) => !sent.has(p.id));
+  const p = modal(`${n.b.state === 'sent' ? 'ส่งเพิ่ม' : boss ? 'เกษียณและส่ง' : 'ส่งถึงครู'} · ${dig(n.full_no)}`, `
+    <p class="muted">${esc(n.subject)}</p>
+    ${n.b.clerk_note ? `<div class="notice">ธุรการเสนอ: ${esc(n.b.clerk_note)}</div>` : ''}
+    ${boss ? `<label>ข้อความเกษียณ/สั่งการ${n.b.state === 'sent' ? ' (แก้ได้ · ผู้รับเดิมเห็นข้อความใหม่)' : ''}<textarea name="order" placeholder="เช่น ทราบ มอบ ... ดำเนินการ">${esc(n.b.order_text)}</textarea></label>` : ''}
+    ${sent.size ? `<div class="muted">ส่งแล้ว ${dig(sent.size)} คน: ${esc(n.rc.map((x) => x.u?.full_name ?? '').join(', '))}</div>` : ''}
+    ${left.length ? `<label class="chk-line"><input type="checkbox" data-all> <b>เลือกทุกคน (${dig(left.length)})</b></label>
+      <div class="people">${left.map((s) => `<label class="chk-line"><input type="checkbox" name="p_${s.id}"> ${esc(s.full_name)}</label>`).join('')}</div>`
+      : '<div class="muted">ส่งครบทุกคนแล้ว</div>'}`, { okText: 'ส่ง' });
+  const wrap = [...document.querySelectorAll('.modal-wrap')].pop();
+  const all = $('[data-all]', wrap);
+  if (all) all.onchange = () => wrap.querySelectorAll('.people input').forEach((c) => { c.checked = all.checked; });
+  const f = await p;
+  if (!f) return false;
+  const ids = Object.keys(f).filter((k) => k.startsWith('p_')).map((k) => k.slice(2));
+  const order = boss && f.order.trim() !== (n.b.order_text ?? '') ? f.order : null;
+  if (!ids.length && order === null) { toast(n.b.state === 'sent' ? 'ยังไม่ได้เลือกผู้รับใหม่' : 'กรุณาเลือกผู้รับอย่างน้อย 1 คน', true); return false; }
+  await run(sb.rpc('sb_send', { p_id: n.id, p_people: ids, p_order: order }));
+  toast(ids.length ? `ส่งแล้ว ${ids.length} คน` : 'บันทึกเกษียณแล้ว');
+  return true;
+}
+// สถานะผู้รับ: เปิดอ่าน · รับทราบ · ถอนคนที่ส่งผิด
+function whoDialog(n, reload) {
+  let changed = false;
+  const draw = () => {
+    const rc = [...n.rc].sort((a, b) => (!!a.ack_at - !!b.ack_at) || (a.u?.full_name ?? '').localeCompare(b.u?.full_name ?? '', 'th'));
+    return `<div class="muted">${esc(n.subject)} · รับทราบ ${dig(rc.filter((x) => x.ack_at).length)} จาก ${dig(rc.length)} คน</div>
+      <ul class="file-list">${rc.map((x) => `<li><span>${esc(x.u?.full_name ?? '')}</span><span class="acts">
+        ${x.ack_at ? `<span class="chip chip-ok">รับทราบ ${thTime(x.ack_at)}</span>` : x.read_at ? '<span class="chip chip-info">เปิดแล้ว</span>' : '<span class="chip">ยังไม่เปิด</span>'}
+        ${!x.ack_at ? `<button type="button" class="btn btn-sm btn-danger" data-un="${x.user_id}">ถอน</button>` : ''}</span></li>`).join('')}</ul>`;
+  };
+  const p = panel(`ผู้รับ · ${esc(dig(n.full_no))}`, draw(), () => { if (changed) { refreshCounts(); reload(); } });
+  const body = $('.modal-body', p.el);
+  body.onclick = async (e) => {
+    const b = e.target.closest('[data-un]'); if (!b) return;
+    const who = n.rc.find((x) => x.user_id === b.dataset.un);
+    if (!(await modal('ถอนผู้รับ', `<p>ถอนหนังสือนี้ออกจาก <b>${esc(who?.u?.full_name ?? '')}</b> ?</p>`, { okText: 'ถอน' }))) return;
+    try {
+      await run(sb.rpc('sb_unsend', { p_id: n.id, p_user: b.dataset.un }));
+      n.rc = n.rc.filter((x) => x !== who); changed = true; body.innerHTML = draw(); toast('ถอนแล้ว');
+    } catch { /* run แจ้งแล้ว */ }
+  };
+}
+
 // ---------- จัดการ (ธุรการ) ----------
 async function pageManage() {
   const m = $('#main');
@@ -590,13 +850,14 @@ async function pageSettings() {
       <label class="field chk-line"><input type="checkbox" name="thai_digits" ${st.thai_digits ? 'checked' : ''}> แสดงเลขไทย</label>
       <div><button class="btn btn-primary" type="submit">บันทึก</button></div></form></div>
     <div class="card"><h2 class="card-title">${icon('book')}ทะเบียนและรูปแบบเลข</h2>
-      <p class="muted">คำแทนที่: {รหัส} {เลข} {ปี} · จำนวนหลัก 0 = ไม่เติม 0 · วันเริ่มปี รูปแบบ เดือน-วัน เช่น 01-01 · แก้แล้วมีผลกับเลขที่ออกหลังจากนี้</p>
-      <div class="tbl-wrap"><table class="tbl" id="rt"><thead><tr><th>ลำดับ</th><th>ชื่อ</th><th>รูปแบบ</th><th>หลัก</th><th>เริ่มปี</th><th>สำรอง/วัน</th><th>เปิด</th></tr></thead><tbody>
+      <p class="muted">คำแทนที่: {รหัส} {เลข} {ปี} · จำนวนหลัก 0 = ไม่เติม 0 · วันเริ่มปี รูปแบบ เดือน-วัน เช่น 01-01 · ติ๊ก "รับ" = ทะเบียนรับ (ลงรับที่หน้าหนังสือรับ ไม่แสดงในหน้าออกเลข) · แก้แล้วมีผลกับเลขที่ออกหลังจากนี้</p>
+      <div class="tbl-wrap"><table class="tbl" id="rt"><thead><tr><th>ลำดับ</th><th>ชื่อ</th><th>รูปแบบ</th><th>หลัก</th><th>เริ่มปี</th><th>สำรอง/วัน</th><th title="ทะเบียนรับ: ลงรับได้เฉพาะธุรการที่หน้าหนังสือรับ">รับ</th><th>เปิด</th></tr></thead><tbody>
       ${S.registers.map((r) => `<tr data-id="${r.id}"><td><input name="sort" type="number" value="${r.sort}" style="width:60px"></td>
         <td><input type="text" name="name" value="${esc(r.name)}"></td><td><input type="text" name="format" value="${esc(r.format)}"></td>
         <td><input name="digits" type="number" min="0" max="6" value="${r.digits}" style="width:60px"></td>
         <td><input type="text" name="year_start_md" value="${r.year_start_md}" style="width:80px"></td>
         <td><input name="reserve_per_day" type="number" min="0" max="10" value="${r.reserve_per_day}" style="width:60px"></td>
+        <td><input name="incoming" type="checkbox" ${r.incoming ? 'checked' : ''}></td>
         <td><input name="active" type="checkbox" ${r.active ? 'checked' : ''}></td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" class="btn btn-primary" id="rs">บันทึกทะเบียน</button><button type="button" class="btn" id="ra">เพิ่มทะเบียน</button></div></div>
     <div class="card"><h2 class="card-title">${icon('students')}บทบาทบุคลากร</h2><p class="muted">ครูทุกคนออกเลขได้อยู่แล้ว · ผู้ดูแลของ WL Admin เป็นผู้ดูแลระบบนี้ด้วย</p>
@@ -624,7 +885,7 @@ async function pageSettings() {
       const v = (n) => tr.querySelector(`[name=${n}]`);
       if (!/^[01]\d-[0-3]\d$/.test(v('year_start_md').value)) return toast('วันเริ่มปีต้องเป็น เดือน-วัน เช่น 01-01', true);
       await run(sb.from('sb_registers').update({ sort: +v('sort').value, name: v('name').value.trim(), format: v('format').value.trim(),
-        digits: +v('digits').value, year_start_md: v('year_start_md').value, reserve_per_day: +v('reserve_per_day').value, active: v('active').checked }).eq('id', +tr.dataset.id));
+        digits: +v('digits').value, year_start_md: v('year_start_md').value, reserve_per_day: +v('reserve_per_day').value, incoming: v('incoming').checked, active: v('active').checked }).eq('id', +tr.dataset.id));
     }
     await loadBase(); toast('บันทึกทะเบียนแล้ว'); render();
   };

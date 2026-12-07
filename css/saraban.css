@@ -71,3 +71,16 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--g-check); 
 .viewer-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; -webkit-overflow-scrolling: touch; }
 .viewer-body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
 .viewer-body img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+/* ส่วน 2 หนังสือรับ · หนังสือถึงฉัน */
+.in-card { gap: 8px; }
+.in-card.is-urgent { border-left: 4px solid var(--red, #b3261e); }
+.in-card .no { font-size: 1.05rem; }
+.in-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.in-card h3 { overflow-wrap: anywhere; }
+.in-card .order { background: var(--pen-wash); border-radius: 12px; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.in-card .order small { display: block; color: var(--ink-soft); font-size: .8rem; white-space: normal; }
+.in-foot { flex-wrap: wrap; align-items: center; border-top: 1px solid var(--rule); padding-top: 8px; }
+.in-foot .grow { flex: 1 1 200px; }
+.tabs.grow { flex: 1 1 320px; }
+.tabs .cnt { font-size: .8rem; }
