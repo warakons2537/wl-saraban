@@ -1,13 +1,13 @@
 // แถบเมนูล่างสำหรับจอแคบ + แผง "เพิ่มเติม" + จัดแถบเมนูเอง
 // เลือกเมนูหลักได้ 4 อัน จำเฉพาะเครื่องนี้ (localStorage) ไม่ใช้ฐานข้อมูล
-// ยกมาจาก WL Admin (pp/js/navbar.js) · ตัดส่วนจุดแจ้งเตือนออก
+// ยกมาจาก WL Admin (pp/js/navbar.js) · จุดแดง = หนังสือรอรับทราบ / รอ ผอ. / ยังไม่ส่ง
 import { icon } from './icons.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const badge = () => '';
+const badge = (n) => (n > 0 ? `<span class="nbadge">${n > 99 ? '99+' : n}</span>` : '');
 const toast = (m) => window.wlToast?.(m);
 
-const KEY = 'wl-saraban-bnav', MAX = 4, DEFAULT = ['issue', 'mine', 'book', 'manage'];
+const KEY = 'wl-saraban-bnav2', MAX = 4, DEFAULT = ['inbox', 'issue', 'receive', 'book'];
 // ชื่อเมนูที่มีจุดตัดบรรทัด (\u200b) → ห่อแต่ละท่อนไม่ให้ตัดกลางคำ
 export const labelHtml = (t) => t.split('\u200b').map((w) => `<span class="w">${esc(w)}</span>`).join('\u200b');
 let cur = null;
