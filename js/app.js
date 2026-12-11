@@ -185,7 +185,7 @@ async function filesDialog(id, reload) {
   const body = $('.modal-body', p.el);
   const draw = async () => {
     const [r, files] = await Promise.all([
-      run(sb.from('sb_numbers').select('*').eq('id', id).single()),
+      run(sb.from('sb_numbers_list').select('*').eq('id', id).single()),
       run(sb.from('sb_files').select('*, profiles:uploaded_by(full_name)').eq('number_id', id).order('at')),
     ]);
     $('h3', p.el).innerHTML = `ไฟล์แนบ · ${esc(dig(r.full_no))} ${secChip(r.secrecy)}`;
@@ -406,11 +406,13 @@ function pageIssue() {
     <div id="out"></div></div>
     <div class="card"><h2 class="card-title">${icon('mine')}เลขล่าสุดในทะเบียนนี้</h2><div id="recent"></div></div></div>`;
   const f = $('#f');
+  const incomingReg = () => !!S.registers.find((r) => r.id === +f.reg.value)?.incoming;
   const extra = () => {
     $('#extra').innerHTML = mode === 'reserved' ? '<p class="muted">กรอกรายละเอียดภายหลังได้ที่หน้า "เลขของฉัน"</p>'
       : `${field('ถึง / จาก', '<input type="text" name="party">')}
-         ${field(mode === 'spare' ? 'วันที่ของหนังสือ (ย้อนหลัง)' : 'วันที่ของหนังสือ',
-           `<input name="day" type="date" value="${mode === 'spare' ? '' : today()}" ${mode === 'spare' ? `max="${yesterday()}" required` : ''}>`)}
+         ${mode === 'spare' ? field('วันที่ของหนังสือ (ย้อนหลัง)', `<input name="day" type="date" max="${yesterday()}" required>`)
+           : incomingReg() ? field('วันที่ของหนังสือ (ตามหนังสือที่รับ)', `<input name="day" type="date" value="${today()}">`)
+           : `<p class="muted">วันที่ของหนังสือ ${thDate(today())} (วันที่ออกเลข) · ต้องการวันที่ย้อนหลังให้ใช้แท็บเลขสำรองย้อนหลัง</p>`}
          ${mode === 'spare' ? field('เหตุผลที่ใช้เลขย้อนหลัง', '<input type="text" name="reason" required>') : ''}`;
     $('#go').textContent = { used: 'ออกเลข', reserved: 'จองเลข', spare: 'ขอเลขสำรอง' }[mode];
   };
@@ -418,7 +420,7 @@ function pageIssue() {
     const b = e.target.closest('button'); if (!b) return;
     mode = b.dataset.m; $('#mt').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); extra();
   };
-  f.reg.onchange = () => recent(+f.reg.value);
+  f.reg.onchange = () => { const pv = f.party?.value; extra(); if (f.party && pv) f.party.value = pv; recent(+f.reg.value); };
   bindActions($('#recent'), () => recent(+f.reg.value));
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -448,7 +450,7 @@ function pageIssue() {
 }
 async function recent(regId) {
   const reg = S.registers.find((r) => r.id === regId); if (!reg) return;
-  const rows = await run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)')
+  const rows = await run(sb.from('sb_numbers_list').select('*')
     .eq('register_id', regId).eq('year', yearOf(reg)).eq('is_test', isTest()).order('seq', { ascending: false }).limit(10));
   $('#recent').innerHTML = rows.length ? table(rows, { who: true }) : '<div class="empty">ยังไม่มีเลขในปีนี้</div>';
 }
@@ -492,13 +494,20 @@ function bindActions(el, reload) {
   };
 }
 async function fillForm(id, reload) {
-  const r = await run(sb.from('sb_numbers').select('*').eq('id', id).single());
+  const r = await run(sb.from('sb_numbers_list').select('*').eq('id', id).single());
+  if (r.masked) return toast('คุณไม่มีสิทธิ์ดูหนังสือลับนี้', true);
+  // วันที่หนังสือ: ทะเบียนรับแก้ได้ · ทะเบียนอื่นธุรการแก้ได้พร้อมเหตุผล · ครูแก้ไม่ได้ (ย้อนหลังใช้เลขสำรอง)
+  const incoming = !!S.registers.find((x) => x.id === r.register_id)?.incoming;
+  const dateField = incoming || isClerk()
+    ? `<label>วันที่ของหนังสือ<input name="day" type="date" value="${r.doc_date ?? ''}" ${incoming ? '' : `max="${today()}"`}></label>
+       ${incoming ? '' : '<label>เหตุผลที่เปลี่ยนวันที่ (ใส่เมื่อเปลี่ยนวันที่)<input type="text" name="reason"></label>'}`
+    : `<p class="muted">วันที่ของหนังสือ ${thDate(r.doc_date)} · ต้องการวันที่ย้อนหลังให้ใช้เลขสำรอง</p>`;
   const f = await modal(`รายละเอียดเลข ${dig(r.full_no)}`, `
     <label>เรื่อง<input type="text" name="subject" value="${esc(r.subject)}" required></label>
     <label>ถึง / จาก<input type="text" name="party" value="${esc(r.party)}"></label>
-    <label>วันที่ของหนังสือ<input name="day" type="date" value="${r.doc_date ?? ''}"></label>`, { cancelText: 'ปิด' });
+    ${dateField}`, { cancelText: 'ปิด' });
   if (!f) return;
-  await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject, p_party: f.party, p_doc_date: f.day || null }));
+  await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject, p_party: f.party, p_doc_date: f.day || null, p_reason: f.reason ?? '' }));
   toast('บันทึกแล้ว'); reload();
 }
 const ownActions = (r) => (['used', 'reserved'].includes(r.status)
@@ -509,7 +518,7 @@ async function pageMine() {
   const m = $('#main');
   m.innerHTML = `${head('เลขของฉัน', 'เลขที่คุณออกหรือจองไว้ · กรอกรายละเอียดหรือยกเลิกได้')}<div id="l" class="muted">กำลังโหลด…</div>`;
   const load = async () => {
-    const rows = await run(sb.from('sb_numbers').select('*').eq('issued_by', S.user.id).eq('is_test', isTest())
+    const rows = await run(sb.from('sb_numbers_list').select('*').eq('issued_by', S.user.id).eq('is_test', isTest())
       .order('issued_at', { ascending: false }).limit(200));
     $('#l').innerHTML = rows.length
       ? table(rows.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { actions: ownActions })
@@ -535,7 +544,7 @@ async function pageBook() {
     $('#l').innerHTML = list.length ? table(list, { who: true, actions: isClerk() ? clerkActions : null }) : '<div class="empty">ไม่มีรายการ</div>';
   };
   const load = async () => {
-    rows = await run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)')
+    rows = await run(sb.from('sb_numbers_list').select('*')
       .eq('register_id', +$('#r').value).eq('year', +$('#y').value).eq('is_test', isTest()).order('seq'));
     show();
   };
@@ -548,7 +557,10 @@ const clerkActions = (r) => (r.status === 'spare' ? `<button type="button" class
 
 function exportXlsx(name, year, rows) {
   const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ชั้นความลับ', 'ไฟล์', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
-    .concat(rows.map((r) => [dig(r.full_no), r.subject, r.party, thDate(r.doc_date), STATUS[r.status], SECRECY[r.secrecy] ?? '', r.files || '', r.profiles?.full_name ?? '', r.reason, r.cancel_reason]));
+    .concat(rows.map((r) => {   // หนังสือลับ: ไม่ใส่เรื่อง ถึง/จาก และเหตุผลลงไฟล์ Excel (ดูได้ในระบบเท่านั้น)
+      const h = r.secrecy && r.secrecy !== 'normal';
+      return [dig(r.full_no), h ? 'หนังสือลับ' : r.subject, h ? '' : r.party, thDate(r.doc_date), STATUS[r.status], SECRECY[r.secrecy] ?? '', r.files || '', r.profiles?.full_name ?? '', h ? '' : r.reason, h ? '' : r.cancel_reason];
+    }));
   const ws = XLSX.utils.aoa_to_sheet(data);
   ws['!cols'] = [18, 40, 24, 14, 12, 12, 6, 22, 24, 24].map((w) => ({ wch: w }));
   const wb = XLSX.utils.book_new();
@@ -565,8 +577,8 @@ async function pageManage() {
   const load = async () => {
     const cut = new Date(Date.now() + 7 * 3600e3 - 7 * 864e5).toISOString().slice(0, 10);
     const [old, sp] = await Promise.all([
-      run(sb.from('sb_numbers').select('*, profiles:issued_by(full_name)').eq('status', 'reserved').eq('is_test', isTest()).lte('issue_day', cut).order('issue_day')),
-      run(sb.from('sb_numbers').select('*').eq('status', 'spare').eq('is_test', isTest()).order('spare_for', { ascending: false }).order('seq').limit(100)),
+      run(sb.from('sb_numbers_list').select('*').eq('status', 'reserved').eq('is_test', isTest()).lte('issue_day', cut).order('issue_day')),
+      run(sb.from('sb_numbers_list').select('*').eq('status', 'spare').eq('is_test', isTest()).order('spare_for', { ascending: false }).order('seq').limit(100)),
     ]);
     $('#old').innerHTML = old.length ? table(old.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { who: true, actions: ownActions }) : '<div class="empty">ไม่มี</div>';
     $('#sp').innerHTML = sp.length ? table(sp.map((r) => ({ ...r, subject: regName(r.register_id) })), { actions: clerkActions }) : '<div class="empty">ไม่มี</div>';
