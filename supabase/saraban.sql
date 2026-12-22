@@ -248,7 +248,7 @@ declare row public.sb_numbers;
 begin
   select * into row from public.sb_numbers where id = p_id for update;
   if not found then raise exception 'ไม่พบเลขนี้'; end if;
-  if not (row.issued_by = auth.uid() or public.sb_is_clerk()) then raise exception 'แก้ได้เฉพาะเลขของตัวเอง'; end if;
+  if (row.issued_by = auth.uid() or public.sb_is_clerk()) is not true then raise exception 'แก้ได้เฉพาะเลขของตัวเอง'; end if;
   if row.status not in ('used','reserved') then raise exception 'เลขนี้แก้ไม่ได้'; end if;
   if coalesce(trim(p_subject), '') = '' then raise exception 'กรุณากรอกเรื่อง'; end if;
 
@@ -269,7 +269,7 @@ declare row public.sb_numbers;
 begin
   select * into row from public.sb_numbers where id = p_id for update;
   if not found then raise exception 'ไม่พบเลขนี้'; end if;
-  if not (row.issued_by = auth.uid() or public.sb_is_clerk()) then raise exception 'ยกเลิกได้เฉพาะเลขของตัวเอง'; end if;
+  if (row.issued_by = auth.uid() or public.sb_is_clerk()) is not true then raise exception 'ยกเลิกได้เฉพาะเลขของตัวเอง'; end if;
   if row.status not in ('used','reserved') then raise exception 'เลขนี้ยกเลิกไม่ได้'; end if;
   if coalesce(trim(p_reason), '') = '' then raise exception 'กรุณาใส่เหตุผลที่ยกเลิก'; end if;
 
@@ -298,3 +298,19 @@ grant execute on function public.sb_use_spare(int, date, text, text, text)      
 grant execute on function public.sb_fill(bigint, text, text, date)                to authenticated;
 grant execute on function public.sb_cancel(bigint, text)                          to authenticated;
 grant execute on function public.sb_void_spare(bigint)                            to authenticated;
+
+-- =====================================================================
+-- ปิดไม่ให้คนที่ไม่ล็อกอิน (anon) เรียกฟังก์ชัน sb_* ได้ · ต้องอยู่ท้ายไฟล์เสมอ
+-- (สร้างฟังก์ชันใหม่ทุกครั้ง Supabase จะเปิดสิทธิ์ให้ anon อัตโนมัติ)
+-- =====================================================================
+do $$
+declare f record;
+begin
+  for f in select p.oid, p.oid::regprocedure as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace and p.proname like 'sb\_%' loop
+    if has_function_privilege('authenticated', f.oid, 'execute') then
+      execute format('grant execute on function %s to authenticated', f.sig);   -- คงสิทธิ์ผู้ล็อกอินไว้ตามเดิม
+    end if;
+    execute format('revoke execute on function %s from public, anon', f.sig);
+  end loop;
+end $$;
