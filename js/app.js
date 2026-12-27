@@ -6,8 +6,8 @@ import { mountNav, labelHtml } from './navbar.js';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
-const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue' };
-const VERSION = '2569.12.6-2';
+const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue', day: '', month: '' };
+const VERSION = '2569.12.27-1';
 // แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
 const SIBLINGS = [
   { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
@@ -47,6 +47,29 @@ const yearOf = (reg, day = today()) => {   // ตรงกับ sb_year_of ใ�
   const y = +day.slice(0, 4);
   return (day.slice(5) < reg.year_start_md ? y - 1 : y) + 543;
 };
+
+// ---------- ปฏิทิน: สีประจำวัน ----------
+const DAY_NAME = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'], DAY_SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
+const DAY_COLOR = ['#f49a90', '#ffd95a', '#f7adc8', '#93d5a3', '#ffb876', '#8fcdf3', '#c8adec'];
+const MONTH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+const dow = (d) => new Date(d + 'T00:00:00Z').getUTCDay();
+const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const monthName = (ym) => `${MONTH[+ym.slice(5, 7) - 1]} ${dig(+ym.slice(0, 4) + 543)}`;
+const addMonth = (ym, n) => { const t = +ym.slice(0, 4) * 12 + +ym.slice(5, 7) - 1 + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
+const paintDay = (d) => document.documentElement.style.setProperty('--day', DAY_COLOR[dow(d)]);
+// วันที่ใช้วางเอกสารบนปฏิทิน: หนังสือรับ = วันที่รับเข้า · ทะเบียนอื่น = วันที่ของหนังสือ
+const isIncoming = (id) => !!S.registers.find((r) => r.id === id)?.incoming;
+const dayOf = (r) => (isIncoming(r.register_id) ? r.issue_day : r.doc_date);
+// ฐานข้อมูลส่งครั้งละไม่เกิน 1,000 แถว: ดึงต่อจนครบ (make คืนคำสั่งใหม่ทุกครั้ง)
+async function allRows(make) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const part = await run(make().range(from, from + 999));
+    out.push(...part);
+    if (part.length < 1000) return out;
+  }
+}
+const arabic = (s) => String(s ?? '').replace(/[๐-๙]/g, (d) => TH.indexOf(d));
 
 // ---------- ชั้นความลับ + ไฟล์แนบ (ส่วน 1.1) ----------
 const SECRECY = { normal: 'ปกติ', secret: 'ลับ', very_secret: 'ลับมาก', top_secret: 'ลับที่สุด' };
@@ -166,41 +189,65 @@ async function openFile(file) {
   document.addEventListener('keydown', esc_);
   $('[data-x]', v).onclick = close;
 }
-// แผงแสดงผลที่มีแค่ปุ่มปิด · คืน { el, close }
+// แผงด้านข้าง (คอม = ชิดขวา · มือถือ = เต็มจอ) · คืน { el, close } · ระหว่างส่งไฟล์ (el.busy) ปิดไม่ได้
 function panel(title, html, onClose) {
   const wrap = document.createElement('div');
-  wrap.className = 'modal-wrap';
-  wrap.innerHTML = `<div class="modal modal-wide" role="dialog" aria-modal="true"><h3>${title}</h3><div class="modal-body">${html}</div>
-    <div class="modal-actions"><button type="button" class="btn btn-ghost" data-x>ปิด</button></div></div>`;
+  wrap.className = 'modal-wrap drawer-wrap';
+  wrap.innerHTML = `<div class="modal drawer" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="drawer-head"><h3>${esc(title)}</h3>
+    <button type="button" class="x" data-x aria-label="ปิด">${icon('close')}</button></header><div class="modal-body">${html}</div></div>`;
   document.body.appendChild(wrap);
-  const close = () => { wrap.remove(); onClose?.(); };
+  const back = document.activeElement;
+  const close = () => {
+    if (wrap.busy) return toast('กำลังส่งไฟล์ รอให้เสร็จก่อนปิด', true);
+    document.removeEventListener('keydown', key); wrap.remove(); back?.focus?.(); onClose?.();
+  };
+  const key = (e) => { if (e.key === 'Escape' && !document.querySelector('.viewer') && wrap === [...document.querySelectorAll('.modal-wrap')].pop()) close(); };
+  document.addEventListener('keydown', key);
   $('[data-x]', wrap).onclick = close;
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  setTimeout(() => $('[data-x]', wrap)?.focus(), 30);
   return { el: wrap, close };
 }
-// แผงไฟล์ของเลขหนึ่ง: เปิด · แนบเพิ่ม · ลบ · ตั้งชั้นความลับ
-async function filesDialog(id, reload) {
+// หน้าเอกสารของเลขหนึ่ง: เลข คัดลอก ไฟล์ รายละเอียด แก้ ยกเลิก ชั้นความลับ
+// fresh = เพิ่งออกเลข · upload = ไฟล์ที่เลือกไว้ตอนออกเลข
+async function detail(id, reload, { fresh = false, upload = [] } = {}) {
   let changed = false;
-  const p = panel('ไฟล์แนบ', '<div class="muted">กำลังโหลด…</div>', () => { if (changed) reload?.(); });
+  const p = panel('เอกสาร', '<div class="muted">กำลังโหลด…</div>', () => { if (changed) reload?.(); });
   const body = $('.modal-body', p.el);
+  const send = async (files) => {
+    p.el.busy = true;
+    try { const ok = await uploadMany(id, files, $('#ap', body)); if (ok) changed = true; return ok; }
+    finally { p.el.busy = false; }
+  };
   const draw = async () => {
     const [r, files] = await Promise.all([
       run(sb.from('sb_numbers_list').select('*').eq('id', id).single()),
       run(sb.from('sb_files').select('*, profiles:uploaded_by(full_name)').eq('number_id', id).order('at')),
     ]);
-    $('h3', p.el).innerHTML = `ไฟล์แนบ · ${esc(dig(r.full_no))} ${secChip(r.secrecy)}`;
-    const canAttach = (r.issued_by === S.user.id || isClerk()) && ['used', 'reserved'].includes(r.status);
-    const locked = r.files > files.length;
-    body.innerHTML = `<div class="muted">${esc(regName(r.register_id))} · ${esc(r.subject)}</div>
+    const live = ['used', 'reserved'].includes(r.status), own = r.issued_by === S.user.id || isClerk();
+    const canAttach = own && live, locked = r.files > files.length, spare = r.status.startsWith('spare');
+    $('h3', p.el).textContent = regName(r.register_id);
+    const row = (t, v) => (v ? `<div><dt>${t}</dt><dd>${v}</dd></div>` : '');
+    body.innerHTML = `
+      ${fresh ? `<p class="ok-line">${icon('manage')}${r.status === 'reserved' ? 'จองเลขแล้ว' : 'ออกเลขแล้ว'}</p>` : ''}
+      <div class="doc-no"><b>${esc(dig(r.full_no))}</b> ${r.is_test ? testChip : ''}${secChip(r.secrecy)}</div>
+      ${spare ? '' : `<p class="doc-subject">${esc(r.subject)}</p>`}
       ${files.length ? `<ul class="file-list">${files.map((f) => `<li>
           <div class="fl-name">${icon('clip')}<span><b>${esc(f.name)}</b><small class="muted">${mb(f.size)} · ${esc(f.profiles?.full_name ?? '')} · ${thDate(f.at.slice(0, 10))}</small></span></div>
-          <div class="acts"><button type="button" class="btn btn-sm" data-open="${f.id}">${viewable(f.mime) ? 'เปิด' : 'ดาวน์โหลด'}</button>
-          ${f.uploaded_by === S.user.id || isClerk() ? `<button type="button" class="btn btn-sm btn-danger" data-del="${f.id}">ลบ</button>` : ''}</div></li>`).join('')}</ul>`
-        : locked ? '' : '<div class="empty">ยังไม่มีไฟล์</div>'}
+          <div class="acts"><button type="button" class="btn btn-sm btn-primary" data-open="${f.id}">${viewable(f.mime) ? 'เปิด' : 'ดาวน์โหลด'}</button>
+          ${f.uploaded_by === S.user.id || isClerk() ? `<button type="button" class="btn btn-sm btn-danger" data-del="${f.id}">ลบ</button>` : ''}</div></li>`).join('')}</ul>` : ''}
       ${locked ? `<div class="locked">${icon('lock')}หนังสือ${SECRECY[r.secrecy]} มีไฟล์ ${dig(r.files)} ไฟล์ · คุณไม่มีสิทธิ์เปิด</div>` : ''}
-      ${canAttach ? `<div class="stack attach"><label class="field">แนบไฟล์เพิ่ม (PDF รูป Word ไม่เกิน 100 MB ต่อไฟล์)<input type="file" multiple accept="${ACCEPT}" id="af"></label>
-        <div><button type="button" class="btn btn-primary" id="ab">${icon('clip')}แนบไฟล์</button></div><div id="ap" class="stack"></div></div>` : ''}
-      ${canSetAccess() ? `<div><button type="button" class="btn" id="acc">${icon('lock')}ชั้นความลับและผู้มีสิทธิ์</button></div>` : ''}`;
+      <div class="doc-btns">${spare ? '' : `<button type="button" class="btn" id="cp">${icon('copy')}คัดลอกเลข</button>`}
+        ${canAttach ? `<label class="btn${files.length ? '' : ' btn-primary'}" for="af">${icon('clip')}แนบไฟล์</label><input type="file" multiple accept="${ACCEPT}" id="af" class="hide-file">` : ''}</div>
+      ${canAttach ? '<small class="muted">แนบได้ทั้ง PDF รูป และ Word ไม่เกิน 100 MB ต่อไฟล์</small>' : ''}<div id="ap" class="stack up-box"></div>
+      <dl class="doc-dl">${row('ถึง / จาก', esc(r.party))}${row('วันที่ของหนังสือ', thDate(r.doc_date))}${row('เลขสำรองของวันที่', spare ? thDate(r.spare_for) : '')}${row('ผู้ออกเลข', esc(r.profiles?.full_name ?? ''))}
+        <div><dt>สถานะ</dt><dd>${badge(r.status)}</dd></div>${row('เหตุผลย้อนหลัง', esc(r.reason))}${row('เหตุผลที่ยกเลิก', esc(r.cancel_reason))}</dl>
+      <div class="doc-btns">
+        ${own && live && !r.masked ? `<button type="button" class="btn" id="ed">${r.status === 'reserved' ? 'กรอกรายละเอียด' : 'แก้รายละเอียด'}</button>` : ''}
+        ${canSetAccess() && !spare ? `<button type="button" class="btn" id="acc">${icon('lock')}ชั้นความลับและผู้มีสิทธิ์</button>` : ''}
+        ${own && live ? '<button type="button" class="btn btn-danger" id="cc">ยกเลิกเลข</button>' : ''}
+        ${isClerk() && r.status === 'spare' ? '<button type="button" class="btn" id="vo">ปิดไม่ใช้เลขสำรองนี้</button>' : ''}</div>`;
+    const on = (sel, fn) => { const b = $(sel, body); if (b) b.onclick = fn; };
     body.onclick = async (e) => {
       const o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
       if (o) return openFile(files.find((f) => f.id === +o.dataset.open));
@@ -211,18 +258,28 @@ async function filesDialog(id, reload) {
         catch (err) { toast(err.message, true); }
       }
     };
-    if ($('#ab', body)) $('#ab', body).onclick = async () => {
-      const files = $('#af', body).files;
-      if (!files.length) return toast('ยังไม่ได้เลือกไฟล์', true);
-      const bad = checkFiles(files); if (bad) return toast(bad, true);
-      $('#ab', body).disabled = true;
-      const ok = await uploadMany(id, files, $('#ap', body));
-      if (ok) { changed = true; toast(`แนบแล้ว ${ok} ไฟล์`); }
-      if (ok === files.length) draw(); else $('#ab', body).disabled = false;
+    on('#cp', () => navigator.clipboard.writeText(dig(r.full_no)).then(() => toast('คัดลอกแล้ว'), () => toast('คัดลอกไม่ได้ กดค้างที่เลขเพื่อคัดลอก', true)));
+    on('#ed', () => fillForm(id, () => { changed = true; draw(); }));
+    on('#acc', async () => { if (await accessDialog(r)) { changed = true; draw(); } });
+    on('#cc', async () => {
+      const reason = await ask('ยกเลิกเลข', 'เหตุผลที่ยกเลิก (เลขนี้จะไม่ถูกนำกลับมาใช้)'); if (!reason) return;
+      await run(sb.rpc('sb_cancel', { p_id: id, p_reason: reason })); toast('ยกเลิกแล้ว'); changed = true; fresh = false; draw();
+    });
+    on('#vo', async () => { await run(sb.rpc('sb_void_spare', { p_id: id })); toast('ปิดเลขสำรองแล้ว'); changed = true; draw(); });
+    if ($('#af', body)) $('#af', body).onchange = async (e) => {
+      const list = [...e.target.files]; if (!list.length) return;
+      const bad = checkFiles(list); if (bad) { e.target.value = ''; return toast(bad, true); }
+      const ok = await send(list);
+      if (ok) toast(`แนบแล้ว ${ok} ไฟล์`);
+      if (ok === list.length) draw();
     };
-    if ($('#acc', body)) $('#acc', body).onclick = async () => { if (await accessDialog(r)) { changed = true; draw(); } };
   };
-  draw().catch(() => p.close());
+  try { await draw(); } catch (e) { return p.close(); }
+  if (upload.length) {
+    const ok = await send(upload);
+    if (ok === upload.length) draw();
+    else $('#ap', body)?.insertAdjacentHTML('beforeend', '<p class="muted">ออกเลขแล้ว · ไฟล์ที่ไม่สำเร็จ กดแนบไฟล์อีกครั้งได้</p>');
+  }
 }
 // ตั้งชั้นความลับ + ติ๊กชื่อคนที่มีชื่อในหนังสือ (ธุรการ ผอ. ผู้ดูแล)
 async function accessDialog(r) {
@@ -361,7 +418,7 @@ function render() {
       </aside>
       <main class="main">
         <header class="topbar no-print">
-          <div class="tb-title"><b id="tb-title"></b><small>${isTest() ? 'โหมดทดสอบ' : 'ใช้งานจริง'}</small></div>
+          <div class="tb-title"><b id="tb-title"></b><small${isTest() ? ' class="is-test"' : ''}>${isTest() ? 'โหมดทดสอบ' : 'ใช้งานจริง'}</small></div>
           <div class="tb-user"><span class="avatar" aria-hidden="true">${esc((name.replace(/^(ครู|นาย|นางสาว|นาง)\s*/, '').replace(/^[เแโใไ]/, '')[0]) || '?')}</span>
             <span class="nm"><b title="${esc(name)}">${esc(name)}</b><small>${roleText}</small></span>
             <button class="btn btn-sm" id="out" title="ออกจากระบบ" aria-label="ออกจากระบบ">${icon('logout')}</button></div>
@@ -384,114 +441,123 @@ function go() {
   app.querySelectorAll('.nav a[data-v]').forEach((a) => a.classList.toggle('on', a.dataset.v === S.page));
   navCtl?.setView(S.page); navCtl?.close();
   const t = $('#tb-title'); if (t) t.textContent = PAGES.find((p) => p.id === S.page).t;
+  $('#view').dataset.v = S.page; $('#main').onclick = null;
+  if (S.page !== 'issue') paintDay(today());
   VIEWS[S.page]();
 }
 window.addEventListener('hashchange', () => { if ($('#main')) go(); });
-const regOptions = (sel) => S.registers.filter((r) => r.active)
-  .map((r) => `<option value="${r.id}" ${r.id === sel ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
 
-// ---------- หน้าออกเลข ----------
-function pageIssue() {
+// ---------- หน้าออกเลข = ปฏิทิน ----------
+async function pageIssue() {
   const m = $('#main');
-  let mode = 'used';
-  m.innerHTML = `${head('ออกเลข', 'ออกเลข จองเลข หรือขอเลขสำรองย้อนหลัง')}
-    <div class="split"><div class="card">
-    <div class="tabs" id="mt"><button type="button" data-m="used" class="on">ออกเลข</button><button type="button" data-m="reserved">จองเลข</button><button type="button" data-m="spare">เลขสำรองย้อนหลัง</button></div>
-    <form id="f" class="stack">${field('ทะเบียน', `<select name="reg">${regOptions()}</select>`)}
-      ${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
+  const now = today();
+  S.day = S.day && S.day <= now ? S.day : now;
+  S.month = S.day.slice(0, 7);
+  const got = new Map();   // เดือน → เอกสารของเดือนนั้น
+  let rows = [], showMonth = false, ticket = 0;
+  const dayBtn = (d) => `<button type="button" data-day="${d}" class="${d === S.day ? 'on' : ''}" aria-pressed="${d === S.day}" aria-label="${thDate(d)}" style="--w:${DAY_COLOR[dow(d)]}" ${d > now ? 'disabled' : ''}>
+    <small>${DAY_SHORT[dow(d)]}</small><b>${dig(+d.slice(8))}</b>${rows.some((r) => dayOf(r) === d) ? '<i></i>' : ''}</button>`;
+  const monthHtml = () => {
+    const n = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5, 7), 0)).getUTCDate();
+    return `<div class="mo-head"><button type="button" data-mo="-1" aria-label="เดือนก่อน">${icon('back')}</button><b>${monthName(S.month)}</b>
+        <button type="button" data-mo="1" aria-label="เดือนถัดไป" ${S.month >= now.slice(0, 7) ? 'disabled' : ''}>${icon('arrow')}</button></div>
+      <div class="mo-grid">${DAY_SHORT.map((w) => `<small>${w}</small>`).join('')}${'<span></span>'.repeat(dow(S.month + '-01'))}
+        ${Array.from({ length: n }, (_, i) => dayBtn(`${S.month}-${String(i + 1).padStart(2, '0')}`)).join('')}</div>
+      <p class="muted">จุดใต้วันที่คือวันที่มีเอกสาร</p>`;
+  };
+  const draw = () => {
+    paintDay(S.day);
+    const past = S.day < now, end = S.day > addDays(now, -7) ? now : S.day, d = +S.day.slice(8);
+    const list = rows.filter((r) => dayOf(r) === S.day && !r.status.startsWith('spare'));
+    m.innerHTML = `<section class="leaf"><h1>${past ? '' : 'วันนี้ '}วัน${DAY_NAME[dow(S.day)]} <b>${dig(d)}</b> <span>${monthName(S.day.slice(0, 7))}</span></h1></section>
+      <div class="cal"><div class="cal-main">
+        <div class="week" role="group" aria-label="เลือกวัน">${[6, 5, 4, 3, 2, 1, 0].map((x) => dayBtn(addDays(end, -x))).join('')}</div>
+        <button type="button" class="mo-toggle" aria-expanded="${showMonth}">${icon('daily')}${showMonth ? 'ซ่อนปฏิทินทั้งเดือน' : 'ดูทั้งเดือน'}</button>
+        <div class="month month-sm" ${showMonth ? '' : 'hidden'}>${monthHtml()}</div>
+        <h2>${past ? `ขอเลขย้อนหลังของวันที่ ${dig(d)}` : 'ออกเลขใหม่'}</h2>
+        <div class="types">${S.registers.filter((r) => r.active).map((r) => `<button type="button" data-reg="${r.id}">${esc(r.name)}</button>`).join('')}</div>
+        <h2>${past ? `เอกสารวันที่ ${dig(d)}` : 'เอกสารวันนี้'}</h2><div id="l">${list.length ? table(list, { who: true, reg: true }) : `<div class="empty">${!got.has(S.day.slice(0, 7)) ? 'กำลังโหลด…' : past ? 'ไม่มีเอกสารของวันนั้น' : 'วันนี้ยังไม่มีเอกสาร'}</div>`}</div>
+      </div><aside class="month month-lg">${monthHtml()}</aside></div>`;
+    bindActions($('#l'), refresh);
+  };
+  // โหลดเดือนที่ปฏิทินแสดง และเดือนของแถบ 7 วัน (เดือนที่โหลดแล้วไม่โหลดซ้ำ)
+  const load = async () => {
+    const my = ++ticket;
+    for (const ym of new Set([S.month, S.day.slice(0, 7), addDays(S.day, -6).slice(0, 7), addDays(now, -6).slice(0, 7), now.slice(0, 7)])) {
+      if (got.has(ym)) continue;
+      const a = `${ym}-01`, b = `${addMonth(ym, 1)}-01`;
+      const part = await allRows(() => sb.from('sb_numbers_list').select('*').eq('is_test', isTest())
+        .or(`and(doc_date.gte.${a},doc_date.lt.${b}),and(issue_day.gte.${a},issue_day.lt.${b})`).order('id', { ascending: false }));
+      if (my !== ticket || S.page !== 'issue') return;   // เปลี่ยนเดือนหรือหน้าไปแล้ว
+      got.set(ym, part);
+    }
+    rows = [...new Map([...got.values()].flat().map((r) => [r.id, r])).values()].sort((x, y) => y.id - x.id);
+    draw();
+  };
+  const refresh = () => { got.clear(); load(); };
+  m.onclick = (e) => {
+    const day = e.target.closest('[data-day]'), mo = e.target.closest('[data-mo]'), reg = e.target.closest('[data-reg]');
+    if (day) { S.day = day.dataset.day; const nm = S.day.slice(0, 7); S.month = nm; draw(); return load(); }
+    if (mo) { S.month = addMonth(S.month, +mo.dataset.mo); draw(); return load(); }
+    if (e.target.closest('.mo-toggle')) { showMonth = !showMonth; return draw(); }
+    if (reg) issueForm(+reg.dataset.reg, S.day, () => pageIssue());
+  };
+  draw(); load();
+}
+// แผงออกเลข: เลือกทะเบียนมาแล้ว · วันก่อนหน้า = เลขสำรองย้อนหลัง
+function issueForm(regId, day, reload) {
+  const past = day < today(), incoming = isIncoming(regId);
+  let mode = past ? 'spare' : 'used';
+  const MODES = [['used', 'ออกเลข'], ['reserved', 'จองเลข'], ['spare', 'ย้อนหลัง']];
+  const p = panel(regName(regId), `<div class="seg3" role="group" aria-label="วิธีออกเลข">${MODES.map(([k, t]) => `<button type="button" data-m="${k}">${t}</button>`).join('')}</div>
+    <form id="f" class="stack">${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
       <div id="extra" class="stack"></div>
       ${field('ชั้นความลับ', `<select name="secrecy">${secOptions()}</select>`)}
-      ${field('แนบไฟล์ (ไม่บังคับ · PDF รูป Word ไม่เกิน 100 MB ต่อไฟล์)', `<input type="file" name="files" multiple accept="${ACCEPT}">`)}
-      <button class="btn btn-primary" type="submit" style="justify-content:center" id="go">ออกเลข</button></form>
-    <div id="out"></div></div>
-    <div class="card"><h2 class="card-title">${icon('mine')}เลขล่าสุดในทะเบียนนี้</h2><div id="recent"></div></div></div>`;
-  const f = $('#f');
-  const incomingReg = () => !!S.registers.find((r) => r.id === +f.reg.value)?.incoming;
+      ${field('แนบไฟล์ (ไม่บังคับ)', `<input type="file" name="files" multiple accept="${ACCEPT}">`)}
+      <button class="btn btn-primary btn-big" type="submit" id="go"></button></form>`);
+  const el = p.el, f = $('#f', el);
   const extra = () => {
-    $('#extra').innerHTML = mode === 'reserved' ? '<p class="muted">กรอกรายละเอียดภายหลังได้ที่หน้า "เลขของฉัน"</p>'
-      : `${field('ถึง / จาก', '<input type="text" name="party">')}
-         ${mode === 'spare' ? field('วันที่ของหนังสือ (ย้อนหลัง)', `<input name="day" type="date" max="${yesterday()}" required>`)
-           : incomingReg() ? field('วันที่ของหนังสือ (ตามหนังสือที่รับ)', `<input name="day" type="date" value="${today()}">`)
-           : `<p class="muted">วันที่ของหนังสือ ${thDate(today())} (วันที่ออกเลข) · ต้องการวันที่ย้อนหลังให้ใช้แท็บเลขสำรองย้อนหลัง</p>`}
-         ${mode === 'spare' ? field('เหตุผลที่ใช้เลขย้อนหลัง', '<input type="text" name="reason" required>') : ''}`;
-    $('#go').textContent = { used: 'ออกเลข', reserved: 'จองเลข', spare: 'ขอเลขสำรอง' }[mode];
+    const party = f.party?.value ?? '';
+    el.querySelectorAll('[data-m]').forEach((b) => { b.classList.toggle('on', b.dataset.m === mode); b.setAttribute('aria-pressed', b.dataset.m === mode); });
+    $('#extra', el).innerHTML = mode === 'reserved' ? '<p class="muted">กรอกรายละเอียดที่เหลือภายหลังได้ที่หน้าเลขของฉัน</p>'
+      : `${field('ถึง / จาก', `<input type="text" name="party" value="${esc(party)}">`)}
+         ${mode === 'spare' ? `${field('วันที่ของหนังสือ', `<input name="day" type="date" max="${yesterday()}" value="${past ? day : yesterday()}" required>`)}
+             ${field('เหตุผลที่ใช้เลขย้อนหลัง', '<input type="text" name="reason" required>')}`
+           : incoming ? field('วันที่ของหนังสือ (ตามหนังสือที่รับ)', `<input name="day" type="date" value="${today()}">`)
+           : `<p class="muted">วันที่ของหนังสือ ${thDate(today())} (วันที่ออกเลข)</p>`}`;
+    $('#go', el).textContent = `${{ used: 'ออกเลข', reserved: 'จองเลข', spare: 'ขอเลขย้อนหลัง' }[mode]} ${regName(regId)}`;
   };
-  $('#mt').onclick = (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    mode = b.dataset.m; $('#mt').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); extra();
-  };
-  f.reg.onchange = () => { const pv = f.party?.value; extra(); if (f.party && pv) f.party.value = pv; recent(+f.reg.value); };
-  bindActions($('#recent'), () => recent(+f.reg.value));
+  $('.seg3', el).onclick = (e) => { const b = e.target.closest('button'); if (b) { mode = b.dataset.m; extra(); } };
   f.onsubmit = async (e) => {
     e.preventDefault();
     const files = [...f.files.files];
     const bad = checkFiles(files); if (bad) return toast(bad, true);   // ตรวจก่อนออกเลข จะได้ไม่เสียเลข
-    const btn = $('#go'); btn.disabled = true;
+    const btn = $('#go', el); btn.disabled = true;
+    let row;
     try {
-      const reg = +f.reg.value, sec = f.secrecy.value;
-      const row = mode === 'spare'
-        ? await run(sb.rpc('sb_use_spare', { p_register: reg, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value, p_secrecy: sec }))
-        : await run(sb.rpc('sb_issue', { p_register: reg, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null, p_secrecy: sec }));
-      $('#out').innerHTML = `<div class="result"><div class="muted">${esc(regName(row.register_id))} ${row.is_test ? testChip : ''} ${secChip(row.secrecy)}</div>
-        <div class="no">${esc(dig(row.full_no))}</div><div class="muted">${esc(row.subject)}</div>
-        <button type="button" class="btn btn-sm" id="cp">${icon('copy')}คัดลอกเลข</button><div id="up" class="stack up-box"></div></div>`;
-      $('#cp').onclick = () => navigator.clipboard.writeText(dig(row.full_no)).then(() => toast('คัดลอกแล้ว'));
-      f.subject.value = ''; if (f.party) f.party.value = ''; if (f.reason) f.reason.value = '';
-      f.files.value = ''; f.secrecy.value = 'normal';
-      recent(reg);
-      if (files.length) {
-        const ok = await uploadMany(row.id, files, $('#up'));
-        if (ok < files.length) $('#up').insertAdjacentHTML('beforeend', '<p class="muted">ออกเลขแล้ว · แนบไฟล์ที่ไม่สำเร็จใหม่ได้ที่ปุ่มไฟล์ในตาราง</p>');
-        recent(reg);
-      }
+      const sec = f.secrecy.value;
+      row = mode === 'spare'
+        ? await run(sb.rpc('sb_use_spare', { p_register: regId, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value, p_secrecy: sec }))
+        : await run(sb.rpc('sb_issue', { p_register: regId, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null, p_secrecy: sec }));
     } finally { btn.disabled = false; }
+    S.day = mode === 'spare' ? f.day.value : today();
+    p.close(); reload();
+    detail(row.id, reload, { fresh: true, upload: files });
   };
-  extra(); recent(+f.reg.value);
-}
-async function recent(regId) {
-  const reg = S.registers.find((r) => r.id === regId); if (!reg) return;
-  const rows = await run(sb.from('sb_numbers_list').select('*')
-    .eq('register_id', regId).eq('year', yearOf(reg)).eq('is_test', isTest()).order('seq', { ascending: false }).limit(10));
-  $('#recent').innerHTML = rows.length ? table(rows, { who: true }) : '<div class="empty">ยังไม่มีเลขในปีนี้</div>';
+  extra(); setTimeout(() => f.subject.focus(), 60);
 }
 
-// ---------- ตารางเลข ----------
-function table(rows, { who = false, actions = null } = {}) {
-  return `<div class="tbl-wrap"><table class="tbl tbl-card"><thead><tr><th>เลขที่</th><th>เรื่อง</th><th>ถึง/จาก</th><th>วันที่</th><th>สถานะ</th><th>ไฟล์</th>${who ? '<th>ผู้ออก</th>' : ''}${actions ? '<th></th>' : ''}</tr></thead><tbody>
-    ${rows.map((r) => `<tr><td class="no tc-ttl">${esc(dig(r.full_no))}${r.is_test ? ` ${testChip}` : ''}</td>
-      <td data-l="เรื่อง">${secChip(r.secrecy)} ${esc(r.subject)}${r.reason ? `<div class="sub">ย้อนหลัง: ${esc(r.reason)}</div>` : ''}${r.cancel_reason ? `<div class="sub">ยกเลิก: ${esc(r.cancel_reason)}</div>` : ''}</td>
-      <td data-l="ถึง/จาก">${esc(r.party)}</td>
-      <td data-l="วันที่">${r.spare_for && r.status.startsWith('spare') ? 'สำรองของ ' + thDate(r.spare_for) : thDate(r.doc_date)}</td>
-      <td data-l="สถานะ">${badge(r.status)}</td>
-      <td data-l="ไฟล์">${fileBtn(r)}</td>
-      ${who ? `<td data-l="ผู้ออก">${esc(r.profiles?.full_name ?? '')}</td>` : ''}
-      ${actions ? `<td class="tc-act">${actions(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+// ---------- รายการเลข: แตะทั้งแถวเพื่อเปิดเอกสาร ----------
+function table(rows, { who = false, reg = false } = {}) {
+  return `<div class="docs">${rows.map((r) => `<button type="button" class="doc${r.status === 'cancelled' ? ' off' : ''}" data-id="${r.id}">
+      <span class="d-top"><b>${esc(dig(r.full_no))}</b>${secChip(r.secrecy)}
+        <span class="d-end">${r.files ? `<span class="d-clip">${icon(r.secrecy !== 'normal' ? 'lock' : 'clip')}${dig(r.files)}</span>` : ''}${r.status === 'used' ? '' : badge(r.status)}</span></span>
+      ${r.subject ? `<span class="d-sub">${esc(r.subject)}</span>` : ''}
+      <span class="d-meta">${reg ? `<em>${esc(regName(r.register_id))}</em>` : ''}<span>${r.status.startsWith('spare') ? 'สำรองของ ' + thDate(r.spare_for) : thDate(r.doc_date)}</span>${r.party ? `<span>${esc(r.party)}</span>` : ''}${who ? `<span>${esc(r.profiles?.full_name ?? '')}</span>` : ''}</span>
+    </button>`).join('')}</div>`;
 }
-// ปุ่มไฟล์: มีไฟล์ → แสดงจำนวน · ยังไม่มีแต่แนบได้ → "แนบ"
-function fileBtn(r) {
-  const canAttach = (r.issued_by === S.user.id || isClerk()) && ['used', 'reserved'].includes(r.status);
-  if (!r.files && !canAttach) return '';
-  const lock = r.files && r.secrecy && r.secrecy !== 'normal';
-  return `<button type="button" class="btn btn-sm" data-a="files" data-id="${r.id}" title="ไฟล์แนบ">${icon(lock ? 'lock' : 'clip')}${r.files ? dig(r.files) : 'แนบ'}</button>`;
-}
-// ปุ่มในตาราง: ไฟล์ / แก้ / ยกเลิก / ปิดเลขสำรอง
 function bindActions(el, reload) {
-  el.onclick = async (e) => {
-    const b = e.target.closest('button[data-a]'); if (!b) return;
-    const id = +b.dataset.id, a = b.dataset.a;
-    if (a === 'cancel') {
-      const reason = await ask('ยกเลิกเลข', 'เหตุผลที่ยกเลิก (เลขนี้จะไม่ถูกนำกลับมาใช้)');
-      if (!reason) return;
-      await run(sb.rpc('sb_cancel', { p_id: id, p_reason: reason })); toast('ยกเลิกแล้ว');
-    } else if (a === 'void') {
-      await run(sb.rpc('sb_void_spare', { p_id: id })); toast('ปิดเลขสำรองแล้ว');
-    } else if (a === 'fill') {
-      return fillForm(id, reload);
-    } else if (a === 'files') {
-      return filesDialog(id, reload);
-    }
-    reload();
-  };
+  el.onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) detail(+b.dataset.id, reload); };
 }
 async function fillForm(id, reload) {
   const r = await run(sb.from('sb_numbers_list').select('*').eq('id', id).single());
@@ -510,18 +576,15 @@ async function fillForm(id, reload) {
   await run(sb.rpc('sb_fill', { p_id: id, p_subject: f.subject, p_party: f.party, p_doc_date: f.day || null, p_reason: f.reason ?? '' }));
   toast('บันทึกแล้ว'); reload();
 }
-const ownActions = (r) => (['used', 'reserved'].includes(r.status)
-  ? `<div class="acts"><button type="button" class="btn btn-sm" data-a="fill" data-id="${r.id}">${r.status === 'reserved' ? 'กรอก' : 'แก้'}</button><button type="button" class="btn btn-sm btn-danger" data-a="cancel" data-id="${r.id}">ยกเลิก</button></div>` : '');
-
 // ---------- เลขของฉัน ----------
 async function pageMine() {
   const m = $('#main');
-  m.innerHTML = `${head('เลขของฉัน', 'เลขที่คุณออกหรือจองไว้ · กรอกรายละเอียดหรือยกเลิกได้')}<div id="l" class="muted">กำลังโหลด…</div>`;
+  m.innerHTML = `${head('เลขของฉัน', 'แตะที่รายการเพื่อกรอกรายละเอียด แนบไฟล์ หรือยกเลิก')}<div id="l" class="muted">กำลังโหลด…</div>`;
   const load = async () => {
     const rows = await run(sb.from('sb_numbers_list').select('*').eq('issued_by', S.user.id).eq('is_test', isTest())
       .order('issued_at', { ascending: false }).limit(200));
     $('#l').innerHTML = rows.length
-      ? table(rows.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { actions: ownActions })
+      ? table(rows, { reg: true })
       : '<div class="empty">ยังไม่มีเลข</div>';
   };
   bindActions($('#l'), load); load();
@@ -530,31 +593,41 @@ async function pageMine() {
 // ---------- ทะเบียน ----------
 async function pageBook() {
   const m = $('#main');
-  const reg0 = S.registers.find((r) => r.active);
-  m.innerHTML = `<div class="page-head"><div><h1>ทะเบียน</h1><p>ดูและค้นหาเลขในแต่ละทะเบียน</p></div>
-    <div class="row">${field('ทะเบียน', `<select id="r">${regOptions(reg0?.id)}</select>`)}
-      ${field('ปี พ.ศ.', `<input id="y" type="number" value="${reg0 ? yearOf(reg0) : ''}">`)}
-      ${field('ค้นหา (เรื่อง ถึง/จาก เลขที่)', '<input type="text" id="q">', 'grow')}
-      ${isClerk() ? `<button type="button" class="btn" id="xl">${icon('excel')}ดาวน์โหลด Excel</button>` : ''}</div></div>
-    <div id="l"></div>`;
-  let rows = [];
+  const regs = S.registers.filter((r) => r.active);
+  const thisYear = Math.max(...regs.map((r) => yearOf(r)), +today().slice(0, 4) + 543);
+  let reg = 0, rows = [], shown = 100, ticket = 0;   // reg 0 = ทุกทะเบียน
+  m.innerHTML = `${head('ทะเบียน')}
+    <div class="book-bar"><label class="find">${icon('search')}<input type="search" id="q" placeholder="ค้นเลข ชื่อเรื่อง หรือถึง/จาก" aria-label="ค้นหา"></label>
+      <select id="y" aria-label="ปี พ.ศ.">${Array.from({ length: thisYear - 2568 }, (_, i) => thisYear - i).map((y) => `<option value="${y}">ปี ${dig(y)}</option>`).join('')}</select></div>
+    <div class="chips" id="rg">${[{ id: 0, name: 'ทั้งหมด' }, ...regs].map((r) => `<button type="button" data-r="${r.id}">${esc(r.name)}</button>`).join('')}</div>
+    ${isClerk() ? `<button type="button" class="btn" id="xl" hidden>${icon('excel')}ดาวน์โหลด Excel</button>` : ''}
+    <div id="l" class="muted">กำลังโหลด…</div><button type="button" class="btn" id="more" hidden>แสดงเพิ่ม</button>`;
   const show = () => {
-    const q = $('#q').value.trim().toLowerCase();
-    const list = q ? rows.filter((r) => `${r.full_no} ${dig(r.full_no)} ${r.subject} ${r.party}`.toLowerCase().includes(q)) : rows;
-    $('#l').innerHTML = list.length ? table(list, { who: true, actions: isClerk() ? clerkActions : null }) : '<div class="empty">ไม่มีรายการ</div>';
+    const q = arabic($('#q').value.trim().toLowerCase());
+    let list = q ? rows.filter((r) => arabic(`${r.full_no} ${r.subject} ${r.party} ${regName(r.register_id)}`).toLowerCase().includes(q)) : rows;
+    if (q) list = [...list].sort((a, b) => (String(b.seq) === q) - (String(a.seq) === q));   // เลขตรงกับที่พิมพ์ขึ้นก่อน
+    $('#l').innerHTML = list.length ? table(list.slice(0, shown), { who: true, reg: !reg }) : `<div class="empty">${q ? 'ไม่พบเอกสาร ลองพิมพ์แค่ตัวเลขหรือคำสั้น ๆ' : 'ยังไม่มีเลขในปีนี้'}</div>`;
+    $('#more').hidden = list.length <= shown;
   };
   const load = async () => {
-    rows = await run(sb.from('sb_numbers_list').select('*')
-      .eq('register_id', +$('#r').value).eq('year', +$('#y').value).eq('is_test', isTest()).order('seq'));
-    show();
+    const my = ++ticket;
+    $('#rg').querySelectorAll('button').forEach((b) => { b.classList.toggle('on', +b.dataset.r === reg); b.setAttribute('aria-pressed', +b.dataset.r === reg); });
+    if ($('#xl')) $('#xl').hidden = !reg;
+    const got = await allRows(() => {
+      const q = sb.from('sb_numbers_list').select('*').eq('year', +$('#y').value).eq('is_test', isTest());
+      return reg ? q.eq('register_id', reg).order('seq', { ascending: false }) : q.neq('status', 'spare').neq('status', 'spare_void').order('issue_day', { ascending: false }).order('id', { ascending: false });
+    });
+    if (my !== ticket || S.page !== 'book') return;
+    rows = got; show();
   };
-  $('#r').onchange = load; $('#y').onchange = load; $('#q').oninput = show;
-  if ($('#xl')) $('#xl').onclick = () => exportXlsx(regName(+$('#r').value), $('#y').value, rows);
+  $('#rg').onclick = (e) => { const b = e.target.closest('button'); if (b) { reg = +b.dataset.r; shown = 100; load(); } };
+  $('#y').onchange = () => { shown = 100; load(); };
+  $('#q').oninput = () => { shown = 100; show(); };
+  $('#more').onclick = () => { shown += 200; show(); };
+  if ($('#xl')) $('#xl').onclick = () => exportXlsx(regName(reg), $('#y').value, [...rows].sort((a, b) => a.seq - b.seq));
   bindActions($('#l'), load);
   load();
 }
-const clerkActions = (r) => (r.status === 'spare' ? `<button type="button" class="btn btn-sm" data-a="void" data-id="${r.id}">ปิดไม่ใช้</button>` : ownActions(r));
-
 function exportXlsx(name, year, rows) {
   const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ชั้นความลับ', 'ไฟล์', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
     .concat(rows.map((r) => {   // หนังสือลับ: ไม่ใส่เรื่อง ถึง/จาก และเหตุผลลงไฟล์ Excel (ดูได้ในระบบเท่านั้น)
@@ -580,8 +653,8 @@ async function pageManage() {
       run(sb.from('sb_numbers_list').select('*').eq('status', 'reserved').eq('is_test', isTest()).lte('issue_day', cut).order('issue_day')),
       run(sb.from('sb_numbers_list').select('*').eq('status', 'spare').eq('is_test', isTest()).order('spare_for', { ascending: false }).order('seq').limit(100)),
     ]);
-    $('#old').innerHTML = old.length ? table(old.map((r) => ({ ...r, subject: `${regName(r.register_id)} · ${r.subject}` })), { who: true, actions: ownActions }) : '<div class="empty">ไม่มี</div>';
-    $('#sp').innerHTML = sp.length ? table(sp.map((r) => ({ ...r, subject: regName(r.register_id) })), { actions: clerkActions }) : '<div class="empty">ไม่มี</div>';
+    $('#old').innerHTML = old.length ? table(old, { who: true, reg: true }) : '<div class="empty">ไม่มี</div>';
+    $('#sp').innerHTML = sp.length ? table(sp, { reg: true }) : '<div class="empty">ไม่มี</div>';
   };
   bindActions($('#old'), load); bindActions($('#sp'), load);
   load();
