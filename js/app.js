@@ -7,7 +7,8 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 const S = { user: null, profile: null, roles: [], settings: null, registers: [], page: 'issue', day: '', month: '' };
-const VERSION = '2569.12.27-1';
+const VERSION = '2569.12.31-1';
+const LIVE_FROM = '2027-01-01';   // เปิดใช้จริงก่อนวันนี้ไม่ได้ (เลขแรกจะเป็นของปี ๒๕๖๙)
 // แอปในเครือ (เมนู "แอปในเครือ" แบบเดียวกับ WL Admin)
 const SIBLINGS = [
   { name: 'ทางเข้า WL (ทุกแอป)', url: '../' },
@@ -508,6 +509,7 @@ async function pageIssue() {
 function issueForm(regId, day, reload) {
   const past = day < today(), incoming = isIncoming(regId);
   let mode = past ? 'spare' : 'used';
+  let req = crypto.randomUUID();   // รหัสประจำการกด: กดซ้ำด้วยรหัสเดิมได้เลขเดิม
   const MODES = [['used', 'ออกเลข'], ['reserved', 'จองเลข'], ['spare', 'ย้อนหลัง']];
   const p = panel(regName(regId), `<div class="seg3" role="group" aria-label="วิธีออกเลข">${MODES.map(([k, t]) => `<button type="button" data-m="${k}">${t}</button>`).join('')}</div>
     <form id="f" class="stack">${field('เรื่อง', '<input type="text" name="subject" required placeholder="ชื่อเรื่องหรือเรื่องย่อ">')}
@@ -527,7 +529,13 @@ function issueForm(regId, day, reload) {
            : `<p class="muted">วันที่ของหนังสือ ${thDate(today())} (วันที่ออกเลข)</p>`}`;
     $('#go', el).textContent = `${{ used: 'ออกเลข', reserved: 'จองเลข', spare: 'ขอเลขย้อนหลัง' }[mode]} ${regName(regId)}`;
   };
-  $('.seg3', el).onclick = (e) => { const b = e.target.closest('button'); if (b) { mode = b.dataset.m; extra(); } };
+  $('.seg3', el).onclick = (e) => { const b = e.target.closest('button'); if (b && b.dataset.m !== mode) { mode = b.dataset.m; req = crypto.randomUUID(); extra(); } };
+  f.onchange = (e) => { if (mode === 'spare' && e.target.name === 'day') req = crypto.randomUUID(); };   // เปลี่ยนวัน = ขอเลขใหม่
+  const issue = async (fn, args) => {
+    const res = await sb.rpc(fn, { ...args, p_request: req });
+    return res.error && !res.error.code   // ไม่มีรหัส = คำตอบมาไม่ถึง ไม่ใช่ฐานข้อมูลปฏิเสธ
+      ? { error: { ...res.error, message: 'เน็ตหลุดระหว่างออกเลข กดปุ่มเดิมอีกครั้ง จะไม่ได้เลขซ้ำ' } } : res;
+  };
   f.onsubmit = async (e) => {
     e.preventDefault();
     const files = [...f.files.files];
@@ -537,8 +545,8 @@ function issueForm(regId, day, reload) {
     try {
       const sec = f.secrecy.value;
       row = mode === 'spare'
-        ? await run(sb.rpc('sb_use_spare', { p_register: regId, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value, p_secrecy: sec }))
-        : await run(sb.rpc('sb_issue', { p_register: regId, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null, p_secrecy: sec }));
+        ? await run(issue('sb_use_spare', { p_register: regId, p_day: f.day.value, p_subject: f.subject.value, p_party: f.party.value, p_reason: f.reason.value, p_secrecy: sec }))
+        : await run(issue('sb_issue', { p_register: regId, p_kind: mode, p_subject: f.subject.value, p_party: f.party?.value ?? '', p_doc_date: f.day?.value || null, p_secrecy: sec }));
     } finally { btn.disabled = false; }
     S.day = mode === 'spare' ? f.day.value : today();
     p.close(); reload();
@@ -600,7 +608,7 @@ async function pageBook() {
     <div class="book-bar"><label class="find">${icon('search')}<input type="search" id="q" placeholder="ค้นเลข ชื่อเรื่อง หรือถึง/จาก" aria-label="ค้นหา"></label>
       <select id="y" aria-label="ปี พ.ศ.">${Array.from({ length: thisYear - 2568 }, (_, i) => thisYear - i).map((y) => `<option value="${y}">ปี ${dig(y)}</option>`).join('')}</select></div>
     <div class="chips" id="rg">${[{ id: 0, name: 'ทั้งหมด' }, ...regs].map((r) => `<button type="button" data-r="${r.id}">${esc(r.name)}</button>`).join('')}</div>
-    ${isClerk() ? `<button type="button" class="btn" id="xl" hidden>${icon('excel')}ดาวน์โหลด Excel</button>` : ''}
+    ${isClerk() ? `<button type="button" class="btn" id="xl"></button>` : ''}
     <div id="l" class="muted">กำลังโหลด…</div><button type="button" class="btn" id="more" hidden>แสดงเพิ่ม</button>`;
   const show = () => {
     const q = arabic($('#q').value.trim().toLowerCase());
@@ -612,7 +620,7 @@ async function pageBook() {
   const load = async () => {
     const my = ++ticket;
     $('#rg').querySelectorAll('button').forEach((b) => { b.classList.toggle('on', +b.dataset.r === reg); b.setAttribute('aria-pressed', +b.dataset.r === reg); });
-    if ($('#xl')) $('#xl').hidden = !reg;
+    if ($('#xl')) $('#xl').innerHTML = `${icon('excel')}${reg ? 'ดาวน์โหลด Excel' : 'ดาวน์โหลดทุกทะเบียน (สำรองข้อมูล)'}`;
     const got = await allRows(() => {
       const q = sb.from('sb_numbers_list').select('*').eq('year', +$('#y').value).eq('is_test', isTest());
       return reg ? q.eq('register_id', reg).order('seq', { ascending: false }) : q.neq('status', 'spare').neq('status', 'spare_void').order('issue_day', { ascending: false }).order('id', { ascending: false });
@@ -624,21 +632,44 @@ async function pageBook() {
   $('#y').onchange = () => { shown = 100; load(); };
   $('#q').oninput = () => { shown = 100; show(); };
   $('#more').onclick = () => { shown += 200; show(); };
-  if ($('#xl')) $('#xl').onclick = () => exportXlsx(regName(reg), $('#y').value, [...rows].sort((a, b) => a.seq - b.seq));
+  if ($('#xl')) $('#xl').onclick = async () => {
+    if (reg) return exportXlsx(regName(reg), $('#y').value, [...rows].sort((a, b) => a.seq - b.seq));
+    const btn = $('#xl'); btn.disabled = true;
+    try { await exportAll(); } finally { btn.disabled = false; }
+  };
   bindActions($('#l'), load);
   load();
 }
-function exportXlsx(name, year, rows) {
+function sheetOf(rows, withYear = false) {
   const data = [['เลขที่', 'เรื่อง', 'ถึง/จาก', 'วันที่หนังสือ', 'สถานะ', 'ชั้นความลับ', 'ไฟล์', 'ผู้ออก', 'เหตุผลย้อนหลัง', 'เหตุผลยกเลิก']]
     .concat(rows.map((r) => {   // หนังสือลับ: ไม่ใส่เรื่อง ถึง/จาก และเหตุผลลงไฟล์ Excel (ดูได้ในระบบเท่านั้น)
       const h = r.secrecy && r.secrecy !== 'normal';
       return [dig(r.full_no), h ? 'หนังสือลับ' : r.subject, h ? '' : r.party, thDate(r.doc_date), STATUS[r.status], SECRECY[r.secrecy] ?? '', r.files || '', r.profiles?.full_name ?? '', h ? '' : r.reason, h ? '' : r.cancel_reason];
     }));
+  const width = [18, 40, 24, 14, 12, 12, 6, 22, 24, 24];
+  if (withYear) { data.forEach((d, i) => d.unshift(i ? dig(rows[i - 1].year) : 'ปี')); width.unshift(8); }
   const ws = XLSX.utils.aoa_to_sheet(data);
-  ws['!cols'] = [18, 40, 24, 14, 12, 12, 6, 22, 24, 24].map((w) => ({ wch: w }));
+  ws['!cols'] = width.map((w) => ({ wch: w }));
+  return ws;
+}
+function exportXlsx(name, year, rows) {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'ทะเบียน');
+  XLSX.utils.book_append_sheet(wb, sheetOf(rows), 'ทะเบียน');
   XLSX.writeFile(wb, `ทะเบียน${name} ${year}${isTest() ? ' (ทดสอบ)' : ''}.xlsx`);
+}
+// สำรองข้อมูล: ทุกทะเบียน ทุกปี รวมทะเบียนที่ปิดแล้วและเลขสำรอง · ทะเบียนละแผ่น
+async function exportAll() {
+  const all = await allRows(() => sb.from('sb_numbers_list').select('*').eq('is_test', isTest()).order('id'));
+  if (!all.length) return toast('ยังไม่มีเลขให้ดาวน์โหลด', true);
+  const wb = XLSX.utils.book_new();
+  for (const r of S.registers) {
+    const rows = all.filter((x) => x.register_id === r.id).sort((a, b) => a.year - b.year || a.seq - b.seq);
+    if (!rows.length) continue;
+    let name = r.name.replace(/[\\/?*[\]:']/g, ' ').trim().slice(0, 25) || 'ทะเบียน';   // ชื่อแผ่น Excel ห้ามมีเครื่องหมายเหล่านี้และห้ามซ้ำ
+    if (wb.SheetNames.some((n) => n.toLowerCase() === name.toLowerCase())) name += ` ${r.id}`;
+    XLSX.utils.book_append_sheet(wb, sheetOf(rows, true), name);
+  }
+  XLSX.writeFile(wb, `สำรองทะเบียนทั้งหมด ${today()}${isTest() ? ' (ทดสอบ)' : ''}.xlsx`);
 }
 
 // ---------- จัดการ (ธุรการ) ----------
@@ -666,6 +697,8 @@ async function pageSettings() {
   const staff = await run(sb.from('profiles').select('id, full_name, role').in('role', ['teacher', 'admin']).order('full_name'));
   const roles = await run(sb.from('sb_roles').select('*'));
   const rules = await run(sb.from('sb_secrecy_rules').select('*'));
+  const nextNumbers = () => run(sb.rpc('sb_next_numbers', { p_day: today() < LIVE_FROM ? LIVE_FROM : today() }));
+  const next = await nextNumbers();
   const RULE_COLS = [['everyone', 'ครูทุกคน'], ['issuer', 'ผู้ออกเลข'], ['clerk', 'ธุรการ'], ['director', 'ผอ.'], ['admin', 'ผู้ดูแล'], ['named', 'คนที่มีชื่อ']];
   const has = (u, r) => roles.some((x) => x.user_id === u && x.role === r);
   m.innerHTML = `${head('ตั้งค่า', 'ข้อมูลสถานศึกษา ทะเบียน รูปแบบเลข บทบาท และโหมดการใช้งาน')}
@@ -694,9 +727,15 @@ async function pageSettings() {
       ${Object.entries(SECRECY).map(([k, t]) => { const r = rules.find((x) => x.secrecy === k) || {};
         return `<tr data-s="${k}"><td>${t}</td>${RULE_COLS.map(([c]) => `<td><input type="checkbox" data-c="${c}" ${r[c] ? 'checked' : ''}></td>`).join('')}</tr>`; }).join('')}
       </tbody></table></div></div>
+    <div class="card"><h2 class="card-title">${icon('book')}เลขต่อจากสมุด</h2>
+      <p class="muted">ใส่เลขล่าสุดที่ออกไปแล้วในสมุดของปีนั้น ระบบจะออกเลขถัดไป · ใส่ 0 ถ้าเริ่มนับ ๑ ใหม่ · ใช้กับเลขจริงเท่านั้น เลขทดสอบไม่เปลี่ยน</p>
+      <form id="bn"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>ทะเบียน</th><th>ปี</th><th>เลขล่าสุดในสมุด</th><th>ออกในระบบถึง</th><th>เลขจริงถัดไป</th></tr></thead><tbody>
+      ${next.map((n) => `<tr><td>${esc(n.name)}</td><td>${dig(n.year)}</td><td><input name="s_${n.register_id}" type="number" min="0" max="99999" required value="${n.book_last}" style="width:90px" aria-label="เลขล่าสุดในสมุด ${esc(n.name)}"></td>
+        <td>${n.issued_last ? dig(n.issued_last) : '-'}</td><td><b>${esc(dig(n.next_full))}</b></td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><button class="btn btn-primary" type="submit">บันทึกเลขล่าสุด</button></div></form></div>
     <div class="card"><h2 class="card-title">${icon('lock')}โหมดการใช้งาน</h2>
       <p>ตอนนี้: <b>${isTest() ? 'ทดสอบ' : 'ใช้จริง'}</b>${st.live_since ? ` (เริ่มใช้จริง ${thDate(st.live_since.slice(0, 10))})` : ''}</p>
-      ${isTest() ? '<p class="muted">กดแล้วเลขทดสอบจะถูกซ่อน และเลขจริงทุกทะเบียนเริ่มจาก ๑</p><div><button type="button" class="btn btn-primary" id="live">เริ่มใช้จริง</button></div>'
+      ${isTest() ? '<p class="muted">กดแล้วเลขทดสอบจะถูกซ่อน และเลขจริงเริ่มตามช่อง "เลขจริงถัดไป" ด้านบน · เปิดได้ตั้งแต่ ${thDate(LIVE_FROM)}</p><div><button type="button" class="btn btn-primary" id="live">เริ่มใช้จริง</button></div>'
         : '<div><button type="button" class="btn" id="totest">กลับไปโหมดทดสอบ</button></div>'}</div>`;
 
   $('#sf').onsubmit = async (e) => {
@@ -729,12 +768,25 @@ async function pageSettings() {
     await run(sb.from('sb_secrecy_rules').update({ [c.dataset.c]: c.checked }).eq('secrecy', c.closest('tr').dataset.s));
     toast('บันทึกแล้ว');
   };
-  const setMode = async (mode, msg) => {
-    if ((await ask(msg, 'พิมพ์คำว่า ยืนยัน')) !== 'ยืนยัน') return;
+  $('#bn').onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target;
+    const changed = next.filter((n) => +f.elements[`s_${n.register_id}`].value !== n.book_last);
+    if (!changed.length) return toast('ไม่มีเลขที่เปลี่ยน');
+    for (const n of changed) await run(sb.rpc('sb_set_start', { p_register: n.register_id, p_year: n.year, p_last: +f.elements[`s_${n.register_id}`].value }));
+    toast('บันทึกเลขล่าสุดแล้ว'); render();
+  };
+  const setMode = async (mode, msg, listHtml = '') => {
+    const r = await modal(msg, `${listHtml}<label>พิมพ์คำว่า ยืนยัน<input type="text" name="v" required></label>`, { okText: 'ตกลง' });
+    if (r?.v.trim() !== 'ยืนยัน') return;
     await run(sb.from('sb_settings').update({ mode, live_since: mode === 'live' ? new Date().toISOString() : st.live_since }).eq('id', 1));
     await loadBase(); toast('เปลี่ยนโหมดแล้ว'); render();
   };
-  if ($('#live')) $('#live').onclick = () => setMode('live', 'เริ่มใช้จริง');
+  if ($('#live')) $('#live').onclick = async () => {
+    if (today() < LIVE_FROM) return toast(`เริ่มใช้จริงได้ตั้งแต่ ${thDate(LIVE_FROM)}`, true);
+    const list = await nextNumbers();
+    setMode('live', 'เริ่มใช้จริง', `<p>เลขจริงถัดไปของแต่ละทะเบียน</p><ul>${list.map((n) => `<li>${esc(n.name)} <b>${esc(dig(n.next_full))}</b></li>`).join('')}</ul>
+      <p class="muted">ถ้าไม่ตรงกับสมุด กดยกเลิก แล้วแก้ที่การ์ด "เลขต่อจากสมุด"</p>`);
+  };
   if ($('#totest')) $('#totest').onclick = () => setMode('test', 'กลับไปโหมดทดสอบ');
 }
 

@@ -1,6 +1,7 @@
 -- =====================================================================
 --  WL Saraban · ส่วนที่ 1.1 แนบไฟล์ลง Drive + ชั้นความลับ
 --  + 1.2 ล็อกวันที่หนังสือ · กันเลขสำรองทันที · ซ่อนเรื่องหนังสือลับ
+--  + 1.3 เตรียมใช้จริง: นับเลขต่อจากสมุดเดิม · กดซ้ำได้เลขเดิม
 --  รันหลัง supabase/saraban.sql · รันซ้ำได้ (ไม่ลบข้อมูลเดิม)
 --  ถ้ารัน saraban.sql ซ้ำภายหลัง ให้รันไฟล์นี้ซ้ำด้วยทุกครั้ง
 -- =====================================================================
@@ -14,6 +15,20 @@ alter table public.sb_numbers add column if not exists files int not null defaul
 alter table public.sb_registers add column if not exists incoming boolean not null default false;
 update public.sb_registers set incoming = true
  where name = 'หนังสือรับ' and not exists (select 1 from public.sb_registers where incoming);
+
+-- 1.3) รหัสของการกดออกเลขแต่ละครั้ง: ส่งซ้ำ (เน็ตหลุดแล้วกดใหม่) ได้เลขเดิม
+alter table public.sb_numbers add column if not exists request_id uuid;
+create unique index if not exists sb_numbers_request on public.sb_numbers (request_id);
+
+-- 1.3) เลขล่าสุดในสมุดกระดาษ: เลขจริงของทะเบียน/ปีนั้นนับต่อจากเลขนี้ (เลขทดสอบไม่ใช้)
+create table if not exists public.sb_starts (
+  register_id int not null references public.sb_registers(id) on delete cascade,
+  year        int not null,
+  last_no     int not null check (last_no between 0 and 99999),
+  set_by      uuid default auth.uid(),
+  at          timestamptz not null default now(),
+  primary key (register_id, year)
+);
 
 -- 2) ไฟล์แนบ (ตัวไฟล์อยู่ใน Drive โรงเรียน ไม่แชร์) · เพิ่ม/ลบผ่าน Edge Function เท่านั้น
 create table if not exists public.sb_files (
@@ -90,6 +105,11 @@ $$;
 alter table public.sb_files         enable row level security;
 alter table public.sb_secrecy_rules enable row level security;
 alter table public.sb_number_people enable row level security;
+alter table public.sb_starts        enable row level security;
+
+-- ไม่มี policy เขียน (ตั้งผ่าน sb_set_start เท่านั้น)
+drop policy if exists sb_starts_read on public.sb_starts;
+create policy sb_starts_read on public.sb_starts for select using (public.is_staff());
 
 -- เห็นรายชื่อไฟล์เฉพาะคนที่เปิดไฟล์ได้ · ไม่มี policy เขียน (เขียนผ่านฟังก์ชันเท่านั้น)
 drop policy if exists sb_files_read on public.sb_files;
@@ -169,6 +189,57 @@ begin
 end $$;
 
 -- =====================================================================
+-- เลขล่าสุดของทะเบียน/ปี: ในระบบ หรือในสมุดกระดาษ (เฉพาะเลขจริง) แล้วแต่เลขไหนมากกว่า
+-- =====================================================================
+create or replace function public.sb_last_no(p_register int, p_year int, p_test boolean) returns int
+language sql stable security definer set search_path = public as $$
+  select greatest(
+    (select coalesce(max(seq), 0) from public.sb_numbers where register_id = p_register and year = p_year and is_test = p_test),
+    case when p_test then 0
+         else coalesce((select last_no from public.sb_starts where register_id = p_register and year = p_year), 0) end)
+$$;
+
+-- ตั้งเลขล่าสุดในสมุด (ผู้ดูแล) · ต่ำกว่าเลขจริงที่ออกไปแล้วไม่ได้
+create or replace function public.sb_set_start(p_register int, p_year int, p_last int) returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  reg public.sb_registers;
+  y   int;
+  top int;
+begin
+  if public.sb_is_admin() is not true then raise exception 'เฉพาะผู้ดูแล'; end if;
+  if p_last is null or p_last < 0 or p_last > 99999 then raise exception 'เลขล่าสุดในสมุดต้องเป็น 0 ขึ้นไป'; end if;
+  select * into reg from public.sb_registers where id = p_register for update;
+  if not found then raise exception 'ไม่พบทะเบียนนี้'; end if;
+  y := public.sb_year_of(public.sb_today(), reg.year_start_md);
+  if p_year is null or p_year not in (y, y + 1) then raise exception 'ตั้งได้เฉพาะปี % หรือ %', y, y + 1; end if;
+  select coalesce(max(seq), 0) into top from public.sb_numbers where register_id = reg.id and year = p_year and not is_test;
+  if p_last < top and top > 0 then raise exception '% ออกเลขจริงถึง % แล้ว ตั้งต่ำกว่านี้ไม่ได้', reg.name, top; end if;
+
+  insert into public.sb_starts (register_id, year, last_no) values (reg.id, p_year, p_last)
+  on conflict (register_id, year) do update set last_no = excluded.last_no, set_by = auth.uid(), at = now();
+  insert into public.sb_log (action, detail)
+  values ('start_no', jsonb_build_object('register', reg.id, 'year', p_year, 'last_no', p_last));
+  return p_last;
+end $$;
+
+-- เลขจริงถัดไปของทุกทะเบียนที่เปิดอยู่ ณ วันที่กำหนด (ผู้ดูแลตรวจก่อนเริ่มใช้จริง)
+create or replace function public.sb_next_numbers(p_day date)
+returns table (register_id int, name text, year int, book_last int, issued_last int, next_full text)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if public.sb_is_admin() is not true then raise exception 'เฉพาะผู้ดูแล'; end if;
+  return query
+  select r.id, r.name, y.v,
+         coalesce((select s.last_no from public.sb_starts s where s.register_id = r.id and s.year = y.v), 0),
+         (select coalesce(max(n.seq), 0) from public.sb_numbers n where n.register_id = r.id and n.year = y.v and not n.is_test),
+         public.sb_format(r, y.v, public.sb_last_no(r.id, y.v, false) + 1)
+    from public.sb_registers r
+    cross join lateral (select public.sb_year_of(p_day, r.year_start_md) as v) y
+   where r.active order by r.sort, r.id;
+end $$;
+
+-- =====================================================================
 -- กันเลขสำรองให้วันทำการก่อนหน้า (ถ้ายังไม่ได้กัน) · เรียกจากการออกเลขและการขอเลขสำรอง
 -- ต้องล็อกแถวทะเบียนก่อนเรียก
 -- =====================================================================
@@ -183,8 +254,7 @@ begin
   if last_day is null or last_day >= p_today then return; end if;
   if exists (select 1 from public.sb_numbers where register_id = p_reg.id and year = p_year
              and is_test = p_test and spare_for = last_day) then return; end if;
-  select coalesce(max(seq), 0) into next_seq from public.sb_numbers
-   where register_id = p_reg.id and year = p_year and is_test = p_test;
+  next_seq := public.sb_last_no(p_reg.id, p_year, p_test);
   for i in 1..p_reg.reserve_per_day loop
     next_seq := next_seq + 1;
     insert into public.sb_numbers (register_id, year, seq, is_test, status, full_no, issue_day, spare_for)
@@ -195,14 +265,18 @@ end $$;
 -- =====================================================================
 -- ออกเลข / ใช้เลขสำรอง: เพิ่มพารามิเตอร์ชั้นความลับ (ครูผู้ออกเลขเลือกได้)
 -- วันที่หนังสือ = วันออกเลขเสมอ (ยกเว้นทะเบียนรับ) · ต้องการวันย้อนหลังให้ใช้เลขสำรอง
+-- p_request = รหัสของการกดครั้งนั้น ถ้าส่งรหัสเดิมซ้ำจะได้เลขเดิม
 -- ลบ signature เดิมแล้วสร้างใหม่
 -- =====================================================================
 drop function if exists public.sb_issue(int, text, text, text, date);
+drop function if exists public.sb_issue(int, text, text, text, date, text);
 drop function if exists public.sb_use_spare(int, date, text, text, text);
+drop function if exists public.sb_use_spare(int, date, text, text, text, text);
 
 create or replace function public.sb_issue(p_register int, p_kind text, p_subject text,
                                            p_party text default '', p_doc_date date default null,
-                                           p_secrecy text default 'normal')
+                                           p_secrecy text default 'normal',
+                                           p_request uuid default null)
 returns public.sb_numbers
 language plpgsql security definer set search_path = public as $$
 declare
@@ -220,19 +294,25 @@ begin
 
   select * into reg from public.sb_registers where id = p_register and active for update;
   if not found then raise exception 'ไม่พบทะเบียนนี้'; end if;
+
+  -- กดซ้ำ: คำขอเดิมออกเลขไปแล้ว คืนเลขเดิม (ตรวจหลังล็อกทะเบียน กันสองคำขอมาพร้อมกัน)
+  if p_request is not null then
+    select * into row from public.sb_numbers where request_id = p_request and issued_by = auth.uid();
+    if found then return row; end if;
+  end if;
+
   y := public.sb_year_of(t, reg.year_start_md);
 
   -- เลขแรกของวันใหม่: กันเลขสำรองให้วันทำการก่อนหน้า
   perform public.sb_make_spares(reg, y, tst, t);
 
-  select coalesce(max(seq), 0) + 1 into next_seq from public.sb_numbers
-   where register_id = reg.id and year = y and is_test = tst;
+  next_seq := public.sb_last_no(reg.id, y, tst) + 1;
 
   insert into public.sb_numbers (register_id, year, seq, is_test, status, full_no, subject, party,
-                                 doc_date, issue_day, issued_by, secrecy)
+                                 doc_date, issue_day, issued_by, secrecy, request_id)
   values (reg.id, y, next_seq, tst, p_kind, public.sb_format(reg, y, next_seq), trim(p_subject),
           coalesce(trim(p_party), ''), case when reg.incoming then coalesce(p_doc_date, t) else t end,
-          t, auth.uid(), coalesce(p_secrecy, 'normal'))
+          t, auth.uid(), coalesce(p_secrecy, 'normal'), p_request)
   returning * into row;
 
   insert into public.sb_log (number_id, action, detail) values (row.id, p_kind, to_jsonb(row));
@@ -241,7 +321,8 @@ end $$;
 
 create or replace function public.sb_use_spare(p_register int, p_day date, p_subject text,
                                                p_party text, p_reason text,
-                                               p_secrecy text default 'normal')
+                                               p_secrecy text default 'normal',
+                                               p_request uuid default null)
 returns public.sb_numbers
 language plpgsql security definer set search_path = public as $$
 declare
@@ -260,6 +341,12 @@ begin
   select * into reg from public.sb_registers where id = p_register and active for update;
   if not found then raise exception 'ไม่พบทะเบียนนี้'; end if;
 
+  -- กดซ้ำ: คำขอเดิมออกเลขไปแล้ว คืนเลขเดิม (ตรวจหลังล็อกทะเบียน กันสองคำขอมาพร้อมกัน)
+  if p_request is not null then
+    select * into row from public.sb_numbers where request_id = p_request and issued_by = auth.uid();
+    if found then return row; end if;
+  end if;
+
   -- ถ้าวันนี้ยังไม่มีใครออกเลข เลขสำรองของวันทำการล่าสุดยังไม่ถูกกัน: กันให้ก่อน
   perform public.sb_make_spares(reg, public.sb_year_of(t, reg.year_start_md), tst, t);
 
@@ -274,7 +361,7 @@ begin
 
   update public.sb_numbers set status = 'used', subject = trim(p_subject), party = coalesce(trim(p_party), ''),
          doc_date = p_day, issued_by = auth.uid(), issued_at = now(), reason = trim(p_reason),
-         secrecy = coalesce(p_secrecy, 'normal'), updated_at = now()
+         secrecy = coalesce(p_secrecy, 'normal'), request_id = p_request, updated_at = now()
    where id = row.id returning * into row;
 
   insert into public.sb_log (number_id, action, detail) values (row.id, 'use_spare', to_jsonb(row));
@@ -353,8 +440,11 @@ grant select on public.sb_numbers_list to authenticated;
 -- =====================================================================
 -- สิทธิ์เรียกฟังก์ชัน
 -- =====================================================================
-grant execute on function public.sb_issue(int, text, text, text, date, text)        to authenticated;
-grant execute on function public.sb_use_spare(int, date, text, text, text, text)    to authenticated;
+grant execute on function public.sb_issue(int, text, text, text, date, text, uuid)  to authenticated;
+grant execute on function public.sb_use_spare(int, date, text, text, text, text, uuid) to authenticated;
+grant execute on function public.sb_set_start(int, int, int)                        to authenticated;
+grant execute on function public.sb_next_numbers(date)                              to authenticated;
+revoke execute on function public.sb_last_no(int, int, boolean) from public, anon, authenticated;
 grant execute on function public.sb_fill(bigint, text, text, date, text)            to authenticated;
 revoke execute on function public.sb_make_spares(public.sb_registers, int, boolean, date) from public, anon, authenticated;
 grant execute on function public.sb_is_director()                                   to authenticated;
